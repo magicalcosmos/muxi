@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#150B2E"/><stop offset="1" stop-color="#3A1A5E"/>
+    </linearGradient>
+    <linearGradient id="skin" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#D89C6C"/><stop offset="1" stop-color="#B0744A"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="2.2" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="96" height="96" fill="url(#bg)"/>
+  <circle cx="78" cy="18" r="22" fill="#7B3FE4" opacity=".28"/>
+  <circle cx="16" cy="82" r="24" fill="#E24FA8" opacity=".16"/>
+  <g stroke="#E24FA8" stroke-width=".6" opacity=".45">
+    <path d="M0 62h96M0 74h96M0 86h96"/>
+  </g>
+  <path d="M10 96c3-20 17-29 38-29s35 9 38 29z" fill="#191131"/>
+  <path d="M10 96c3-20 17-29 38-29s35 9 38 29" fill="none" stroke="#36E0D0" stroke-width="1.2" opacity=".8" filter="url(#glow)"/>
+  <path d="M38 62h20v13H38z" fill="#9A623F"/>
+  <path d="M31 36c0-13 8-21 17-21s17 8 17 21v9c0 12-8 19-17 19s-17-7-17-19z" fill="url(#skin)"/>
+  <path d="M31 39c-4 0-6 3-6 6s2 6 6 6V39zM65 39c4 0 6 3 6 6s-2 6-6 6V39z" fill="#B0744A"/>
+  <path d="M29 38c0-15 8-24 19-24 12 0 19 9 19 24-3-2-5-6-6-11-5 5-17 7-26 4v9z" fill="#241531"/>
+  <path d="M33 55c1 8 5 14 10 17-7 0-12-6-13-13zM63 55c-1 8-5 14-10 17 7 0 12-6 13-13z" fill="#241531"/>
+  <path d="M36 41q5-3 9 0M51 41q5-3 9 0" fill="none" stroke="#2A1A33" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="41" cy="45" r="2.1" fill="#54F1E0" filter="url(#glow)"/>
+  <circle cx="55" cy="45" r="2.1" fill="#54F1E0" filter="url(#glow)"/>
+  <path d="M48 48v6" stroke="#8F5836" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M43 57q5 3 10 0" fill="none" stroke="#7E3F44" stroke-width="2" stroke-linecap="round"/>
+  <path d="M34 30c2-9 8-14 14-14" fill="none" stroke="#E24FA8" stroke-width="1.4" stroke-linecap="round" filter="url(#glow)"/>
+  <path d="M62 30c-1-9-7-14-14-14" fill="none" stroke="#36E0D0" stroke-width="1.2" stroke-linecap="round" opacity=".8"/>
+  <path d="M65 47c3-4 5-9 6-15" fill="none" stroke="#36E0D0" stroke-width="1.2" stroke-linecap="round" opacity=".65"/>
+</svg>

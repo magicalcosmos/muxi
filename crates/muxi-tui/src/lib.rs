@@ -1,6 +1,8 @@
 //! Terminal UI, Vim input handling, and lightweight text editing.
 
 pub mod dialog;
+mod file_picker;
+mod rewind;
 
 use std::io::{self, stdout};
 use std::path::{Path, PathBuf};
@@ -22,11 +24,23 @@ use ratatui::{
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use unicode_width::UnicodeWidthStr;
+
+// Windows and terminal protocols can report control letters either as letters
+// with CONTROL or as ASCII control characters. Do not treat Enter as Ctrl+J.
+fn search_control_direction(ch: char, modifiers: KeyModifiers) -> Option<bool> {
+    match ch {
+        '\u{a}' if modifiers.is_empty() || modifiers == KeyModifiers::CONTROL => Some(false),
+        '\u{b}' if modifiers.is_empty() || modifiers == KeyModifiers::CONTROL => Some(true),
+        'j' | 'J' if modifiers == KeyModifiers::CONTROL => Some(false),
+        'k' | 'K' if modifiers == KeyModifiers::CONTROL => Some(true),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum TuiError {
@@ -65,7 +79,7 @@ pub enum Mode {
     Normal,
     Insert,
     Command,
-    /// Emacs-style minibuffer for `C-x f` file paths.
+    /// Workspace file picker opened by `C-x f`.
     FilePrompt,
     /// Focus on the workspace sidebar list.
     Sidebar,
@@ -73,6 +87,9 @@ pub enum Mode {
     SidebarSearch,
     /// Emacs-style minibuffer for adding a workspace path.
     WorkspacePrompt,
+    /// `:rewind` menu: pick a checkpoint and restore code and/or the
+    /// conversation to the state before that prompt.
+    Rewind,
 }
 
 impl Mode {
@@ -85,6 +102,7 @@ impl Mode {
             Self::Sidebar => "SIDEBAR",
             Self::SidebarSearch => "SEARCH",
             Self::WorkspacePrompt => "WORKSPACE",
+            Self::Rewind => "REWIND",
         }
     }
 
@@ -96,12 +114,15 @@ impl Mode {
             Self::Insert if file_open => "enter newline · esc normal",
             Self::Insert => "enter send · shift+enter newline · esc normal",
             Self::Command => "enter run · esc cancel",
-            Self::FilePrompt => "enter open · esc cancel",
+            Self::FilePrompt => "type to search · ↑↓ or c-j/c-k select · enter open · esc cancel",
             Self::Sidebar => {
                 "j/k select · enter activate · a add · d remove · / search · t t close · esc back"
             }
-            Self::SidebarSearch => "type to filter · up/down select · enter activate · esc clear",
+            Self::SidebarSearch => {
+                "type to filter · ↑↓ or c-j/c-k select · enter activate · esc clear"
+            }
             Self::WorkspacePrompt => "enter pick folder · esc cancel",
+            Self::Rewind => "up/down select · tab target · enter continue · esc cancel",
         }
     }
 }
@@ -201,6 +222,14 @@ fn truncate_to_width(text: &str, max: usize) -> String {
     result
 }
 
+/// What a rewind restores, cycled with `Tab` in the rewind menu: label plus
+/// whether code and conversation participate in the restore.
+const REWIND_TARGETS: [(&str, bool, bool); 3] = [
+    ("code + conversation", true, true),
+    ("code only", true, false),
+    ("conversation only", false, true),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Idle,
@@ -248,6 +277,17 @@ struct App {
     /// Set while a Normal-mode `t` waits to become `t t` (toggle sidebar).
     t_pending: bool,
     file: Option<FileBuffer>,
+    file_picker: Option<file_picker::FilePicker>,
+    /// Checkpoint history for `:rewind`, grown on every sent prompt.
+    rewind_log: rewind::RewindLog,
+    /// Rewind menu cursor: 0 is `(current)`, entry `n` is checkpoint
+    /// `len - n` (newest first).
+    rewind_selected: usize,
+    /// Index into [`REWIND_TARGETS`].
+    rewind_target: usize,
+    /// Per displayed entry `(files, added, removed)` computed when the menu
+    /// opens; entry 0 is the unused `(current)` row.
+    rewind_stats: Vec<(usize, usize, usize)>,
     should_quit: bool,
     context: TuiContext,
 }
@@ -292,6 +332,11 @@ impl App {
             ctrl_w_pending: false,
             t_pending: false,
             file: None,
+            file_picker: None,
+            rewind_log: rewind::RewindLog::default(),
+            rewind_selected: 0,
+            rewind_target: 0,
+            rewind_stats: Vec::new(),
             should_quit: false,
             context,
         }
@@ -309,6 +354,19 @@ impl App {
 
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.should_quit = true;
+            return;
+        }
+
+        // The picker is modal: global focus shortcuts must not leave a stale
+        // picker or treat its search text as input for another buffer.
+        if self.mode == Mode::FilePrompt {
+            self.file_prompt_key(key);
+            return;
+        }
+
+        // The rewind menu is modal for the same reason.
+        if self.mode == Mode::Rewind {
+            self.rewind_key(key);
             return;
         }
 
@@ -332,8 +390,9 @@ impl App {
             self.ctrl_x_pending = false;
             if key.code == KeyCode::Char('f') && key.modifiers.is_empty() {
                 self.command.clear();
+                self.file_picker = Some(file_picker::FilePicker::scan(self.active_root()));
                 self.mode = Mode::FilePrompt;
-                "Find file (relative to workspace):".clone_into(&mut self.message);
+                "Find file in workspace".clone_into(&mut self.message);
                 return;
             }
             String::new().clone_into(&mut self.message);
@@ -363,6 +422,7 @@ impl App {
             Mode::Sidebar => self.sidebar_key(key),
             Mode::SidebarSearch => self.sidebar_search_key(key),
             Mode::WorkspacePrompt => self.workspace_prompt_key(key),
+            Mode::Rewind => self.rewind_key(key),
         }
     }
 
@@ -404,6 +464,9 @@ impl App {
             }
             KeyCode::Up => self.sidebar_step(true),
             KeyCode::Down => self.sidebar_step(false),
+            KeyCode::Char(ch) if search_control_direction(ch, key.modifiers).is_some() => {
+                self.sidebar_step(search_control_direction(ch, key.modifiers) == Some(true));
+            }
             KeyCode::Backspace => {
                 self.sidebar_query.pop();
                 self.refocus_sidebar_selection();
@@ -723,6 +786,10 @@ impl App {
             return;
         }
         let prompt = self.input.trim().to_owned();
+        // Checkpoint for `:rewind`: everything from here until the next
+        // prompt (writes included) can be undone back to this state.
+        self.rewind_log
+            .push_checkpoint(&prompt, self.last_prompt.clone(), self.response.clone());
         self.pending_prompt = Some(prompt.clone());
         self.last_prompt = Some(prompt);
         self.input.clear();
@@ -804,8 +871,10 @@ impl App {
                     }
                     "w" | "write" => self.save_file(),
                     "bd" | "close" => self.close_file(),
+                    "rewind" => self.open_rewind(),
                     "help" => {
-                        "Commands: :q, :w, :bd, :help, :task".clone_into(&mut self.message);
+                        "Commands: :q, :w, :bd, :rewind, :help, :task"
+                            .clone_into(&mut self.message);
                     }
                     "task" => {
                         "Task view is ready for the next slice.".clone_into(&mut self.message);
@@ -813,7 +882,7 @@ impl App {
                     _ => self.message = format!("Unknown command: {command}"),
                 }
                 self.command.clear();
-                if !self.should_quit {
+                if !self.should_quit && self.mode == Mode::Command {
                     self.mode = Mode::Normal;
                 }
             }
@@ -827,33 +896,69 @@ impl App {
 
     fn file_prompt_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Esc => self.mode = Mode::Normal,
-            KeyCode::Enter => {
-                let input = self.command.trim().to_owned();
-                self.command.clear();
+            KeyCode::Esc => {
+                self.file_picker = None;
                 self.mode = Mode::Normal;
-                if input.is_empty() {
-                    return;
-                }
+            }
+            KeyCode::Enter => {
+                let selected = self
+                    .file_picker
+                    .as_ref()
+                    .and_then(|picker| picker.selected_path())
+                    .map(Path::to_path_buf);
+                let Some(selected) = selected else { return };
+                let input = selected.to_string_lossy();
                 match self.resolve_in_workspace(&input) {
                     Ok(path) => match FileBuffer::open(path) {
                         Ok(file) => {
                             self.message = format!("Opened {}", file.path.display());
                             self.file = Some(file);
+                            self.file_picker = None;
+                            self.command.clear();
+                            self.mode = Mode::Normal;
                         }
                         Err(error) => {
                             self.message = format!("Cannot open file: {error}");
+                            if let Some(picker) = self.file_picker.as_mut() {
+                                picker.preview.clone_from(&self.message);
+                            }
                         }
                     },
                     Err(error) => {
                         self.message = format!("Cannot open file: {error}");
+                        if let Some(picker) = self.file_picker.as_mut() {
+                            picker.preview.clone_from(&self.message);
+                        }
                     }
+                }
+            }
+            KeyCode::Up | KeyCode::Down => {
+                if let Some(picker) = self.file_picker.as_mut() {
+                    picker.step(self.workspace.root(), key.code == KeyCode::Up);
+                }
+            }
+            KeyCode::Char(ch) if search_control_direction(ch, key.modifiers).is_some() => {
+                if let Some(picker) = self.file_picker.as_mut() {
+                    picker.step(
+                        self.workspace.root(),
+                        search_control_direction(ch, key.modifiers) == Some(true),
+                    );
                 }
             }
             KeyCode::Backspace => {
                 self.command.pop();
+                if let Some(picker) = self.file_picker.as_mut() {
+                    picker.filter(self.workspace.root(), &self.command);
+                }
             }
-            KeyCode::Char(character) => self.command.push(character),
+            KeyCode::Char(character)
+                if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
+            {
+                self.command.push(character);
+                if let Some(picker) = self.file_picker.as_mut() {
+                    picker.filter(self.workspace.root(), &self.command);
+                }
+            }
             _ => {}
         }
     }
@@ -880,8 +985,18 @@ impl App {
             "No file to save.".clone_into(&mut self.message);
             return;
         };
+        // Snapshot the on-disk content first so `:rewind` can bring the file
+        // back; a file that cannot be read now cannot be rewound either, so
+        // the write stays untracked in that case.
+        let before = std::fs::read_to_string(&file.path).ok();
+        let after = file.lines.join("\n");
         match file.save() {
-            Ok(()) => self.message = format!("Saved {}", file.path.display()),
+            Ok(()) => {
+                self.message = format!("Saved {}", file.path.display());
+                if let Some(before) = before {
+                    self.rewind_log.record_write(&file.path, &before, &after);
+                }
+            }
             Err(error) => self.message = format!("Save failed: {error}"),
         }
     }
@@ -891,6 +1006,137 @@ impl App {
             Some(file) => self.message = format!("Closed {}", file.path.display()),
             None => "No file to close.".clone_into(&mut self.message),
         }
+    }
+
+    /// Opens the `:rewind` menu: newest checkpoint last, `(current)` first.
+    fn open_rewind(&mut self) {
+        if self.phase == Phase::Busy {
+            "A turn is running; rewind is locked until it finishes.".clone_into(&mut self.message);
+            return;
+        }
+        if self.rewind_log.is_empty() {
+            "No checkpoints yet: rewind points are created when a prompt is sent."
+                .clone_into(&mut self.message);
+            return;
+        }
+        let reader = |path: &Path| std::fs::read_to_string(path).ok();
+        let len = self.rewind_log.len();
+        let mut stats = Vec::with_capacity(len + 1);
+        stats.push((0, 0, 0));
+        for index in (0..len).rev() {
+            let mut files = 0;
+            let mut added = 0;
+            let mut removed = 0;
+            for (path, target) in self.rewind_log.restore_targets(index) {
+                let current = reader(&path);
+                let (line_added, line_removed) = rewind::line_stats(&target, current.as_deref());
+                files += 1;
+                added += line_added;
+                removed += line_removed;
+            }
+            stats.push((files, added, removed));
+        }
+        self.rewind_stats = stats;
+        self.rewind_selected = 0;
+        self.rewind_target = 0;
+        String::new().clone_into(&mut self.message);
+        self.mode = Mode::Rewind;
+    }
+
+    fn rewind_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.mode = Mode::Normal;
+                String::new().clone_into(&mut self.message);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.rewind_selected = (self.rewind_selected + 1).min(self.rewind_log.len());
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.rewind_selected = self.rewind_selected.saturating_sub(1);
+            }
+            KeyCode::Tab | KeyCode::Left | KeyCode::Right => {
+                self.rewind_target = (self.rewind_target + 1) % REWIND_TARGETS.len();
+            }
+            KeyCode::Enter => self.apply_rewind(),
+            _ => {}
+        }
+    }
+
+    /// Restores the selected checkpoint: undoes every tracked write from it
+    /// to the newest checkpoint, optionally rewinds the conversation, and
+    /// drops the superseded checkpoint history.
+    fn apply_rewind(&mut self) {
+        if self.rewind_selected == 0 {
+            // `(current)`: nothing to restore.
+            self.mode = Mode::Normal;
+            String::new().clone_into(&mut self.message);
+            return;
+        }
+        if self.phase == Phase::Busy {
+            "A turn is running; rewind is locked until it finishes.".clone_into(&mut self.message);
+            return;
+        }
+        let index = self.rewind_log.len() - self.rewind_selected;
+        let targets = self.rewind_log.restore_targets(index);
+        let reader = |path: &Path| std::fs::read_to_string(path).ok();
+        let conflicts = self.rewind_log.conflicts(index, &reader);
+        if !conflicts.is_empty() {
+            let names: Vec<String> = conflicts
+                .iter()
+                .take(3)
+                .map(|path| path.display().to_string())
+                .collect();
+            self.message = format!(
+                "Cannot rewind, {} file(s) changed outside tracked edits: {}",
+                conflicts.len(),
+                names.join(", ")
+            );
+            return;
+        }
+        // An open buffer on a restored path must match the disk exactly, or
+        // rewinding would silently discard unsaved edits.
+        let mut close_open = false;
+        if let Some(file) = self.file.as_ref()
+            && targets.iter().any(|(path, _)| path == &file.path)
+        {
+            let disk = std::fs::read_to_string(&file.path).ok();
+            if disk.as_deref() == Some(file.lines.join("\n").as_str()) {
+                close_open = true;
+            } else {
+                "Open file has unsaved edits; save or close it before rewinding."
+                    .clone_into(&mut self.message);
+                return;
+            }
+        }
+        for (path, content) in &targets {
+            if let Err(error) = std::fs::write(path, content) {
+                self.message = format!("Rewind failed writing {}: {error}", path.display());
+                return;
+            }
+        }
+        if close_open {
+            self.file = None;
+        }
+        let (label, _, conversation) = REWIND_TARGETS[self.rewind_target];
+        if conversation {
+            let (prompt_before, response_before) = {
+                let checkpoint = self.rewind_log.checkpoint(index);
+                (
+                    checkpoint.prompt_before.clone(),
+                    checkpoint.response_before.clone(),
+                )
+            };
+            self.last_prompt = prompt_before;
+            self.response = response_before;
+            self.last_stop_reason = None;
+            self.last_error = None;
+            self.turn_started = None;
+        }
+        let prompt = self.rewind_log.checkpoint(index).prompt.clone();
+        self.rewind_log.truncate(index);
+        self.mode = Mode::Normal;
+        self.message = format!("Rewound {label} to before: {prompt}");
     }
 
     fn on_inbox(&mut self, inbox: Inbox) {
@@ -957,6 +1203,225 @@ impl App {
         }
     }
 
+    fn draw_file_picker(&self, frame: &mut ratatui::Frame<'_>) {
+        let Some(picker) = &self.file_picker else {
+            return;
+        };
+        let area = frame.area();
+        frame.render_widget(Clear, area);
+        let rows = Layout::vertical([
+            Constraint::Percentage(42),
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(area);
+        let preview: Vec<Line<'_>> = picker
+            .preview
+            .lines()
+            .enumerate()
+            .map(|(i, line)| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("{:>3} ", i + 1),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                    Span::raw(line),
+                ])
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(preview).block(
+                Block::bordered()
+                    .title(" Preview ")
+                    .border_style(Style::default().fg(Color::DarkGray)),
+            ),
+            rows[0],
+        );
+        let height = usize::from(rows[1].height);
+        let offset = if height == 0 {
+            0
+        } else {
+            picker.selected.saturating_sub(height - 1)
+        };
+        let items: Vec<Line<'_>> = picker
+            .matches
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(height)
+            .map(|(position, &index)| {
+                let label = format!("{:>3} ◇ {}", position + 1, picker.files[index].display());
+                let style = if position == picker.selected {
+                    Style::default().bg(Color::DarkGray).fg(Color::Yellow)
+                } else {
+                    Style::default()
+                };
+                Line::from(Span::styled(label, style))
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(items), rows[1]);
+        if picker.matches.is_empty() {
+            frame.render_widget(
+                Paragraph::new(" No matching files").style(Style::default().fg(Color::DarkGray)),
+                rows[1],
+            );
+        }
+        let count = if picker.matches.is_empty() {
+            0
+        } else {
+            picker.selected + 1
+        };
+        let status = format!(
+            " File  {}  {count}/{}{}  Ctrl+j/k select · Enter open · Esc cancel",
+            self.active_root().display(),
+            picker.matches.len(),
+            if picker.truncated {
+                " (index limit reached)"
+            } else {
+                ""
+            }
+        );
+        frame.render_widget(
+            Paragraph::new(status).style(Style::default().bg(Color::DarkGray)),
+            rows[2],
+        );
+        frame.render_widget(Paragraph::new(format!(">F> {}", self.command)), rows[3]);
+        if rows[3].width > 0 && rows[3].height > 0 {
+            let x = u16::try_from(4 + self.command.width())
+                .unwrap_or(u16::MAX)
+                .min(rows[3].width.saturating_sub(1));
+            frame.set_cursor_position((rows[3].x + x, rows[3].y));
+        }
+    }
+
+    /// The two display rows for one rewind-menu entry: marker + prompt (or
+    /// the `(current)` placeholder) and its change-stats line. `entry` indexes
+    /// the displayed list (newest first, 0 = current), `checkpoint_index` the
+    /// underlying log entry.
+    fn rewind_entry_lines(
+        &self,
+        entry: usize,
+        checkpoint_index: usize,
+        marker: &str,
+        width: usize,
+    ) -> Vec<Line<'_>> {
+        let marker_span = Span::styled(marker.to_owned(), Style::default().fg(Color::Yellow));
+        if entry == 0 {
+            return vec![
+                Line::from(vec![
+                    marker_span,
+                    Span::styled(
+                        "(current)",
+                        Style::default()
+                            .fg(Color::DarkGray)
+                            .add_modifier(Modifier::ITALIC),
+                    ),
+                ]),
+                Line::from(""),
+            ];
+        }
+        let checkpoint = self.rewind_log.checkpoint(checkpoint_index);
+        let prompt = truncate_to_width(&checkpoint.prompt, width.saturating_sub(4));
+        let prompt_line = Line::from(vec![
+            marker_span,
+            Span::styled(prompt, Style::default().fg(Color::White)),
+        ]);
+        let (files, added, removed) = self.rewind_stats[entry];
+        let stat_line = if files == 0 {
+            Line::from(Span::styled(
+                format!("{marker}no tracked file changes"),
+                Style::default().fg(Color::DarkGray),
+            ))
+        } else {
+            let noun = if files == 1 { "file" } else { "files" };
+            Line::from(vec![
+                Span::styled(
+                    format!("{marker}{files} {noun} changed "),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(format!("+{added}"), Style::default().fg(Color::Green)),
+                Span::styled(format!(" -{removed}"), Style::default().fg(Color::Red)),
+            ])
+        };
+        vec![prompt_line, stat_line]
+    }
+
+    /// Full-screen `:rewind` menu, styled after Claude Code's rewind: list of
+    /// prompts newest-first with per-checkpoint change stats, a restore-target
+    /// selector, and an Enter/Esc footer.
+    fn draw_rewind(&self, frame: &mut ratatui::Frame<'_>) {
+        let area = frame.area();
+        frame.render_widget(Clear, area);
+        let rows = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .split(area);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    " Rewind",
+                    Style::default()
+                        .fg(Color::Magenta)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+            ]),
+            rows[0],
+        );
+
+        let width = usize::from(rows[1].width);
+        let height = usize::from(rows[1].height);
+        let total = self.rewind_log.len();
+        let mut lines: Vec<Line<'_>> = vec![
+            Line::from(" Restore the code and/or conversation to the point before…"),
+            Line::from(""),
+        ];
+        // Two rows per entry, plus the target selector and an optional
+        // message block; keep the selection inside the visible window.
+        let reserved = 1 + 2 * usize::from(!self.message.is_empty());
+        let budget = height.saturating_sub(reserved);
+        let visible = (budget / 2).max(1);
+        let start = self.rewind_selected.saturating_sub(visible - 1);
+        let mut shown = 0;
+        for entry in start..=total {
+            if shown + 2 > budget {
+                break;
+            }
+            let selected = entry == self.rewind_selected;
+            let marker = if selected { "> " } else { "  " };
+            lines.extend(self.rewind_entry_lines(entry, total - entry, marker, width));
+            shown += 2;
+        }
+        lines.push(Line::from(vec![
+            Span::styled(" restore: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                REWIND_TARGETS[self.rewind_target].0,
+                Style::default().fg(Color::Cyan),
+            ),
+            Span::styled("  (tab)", Style::default().fg(Color::DarkGray)),
+        ]));
+        if !self.message.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                self.message.as_str(),
+                Style::default().fg(Color::Yellow),
+            )));
+        }
+        frame.render_widget(Paragraph::new(lines), rows[1]);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " Enter to continue · Esc to cancel",
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::ITALIC),
+            ))),
+            rows[2],
+        );
+    }
+
     fn draw(&self, frame: &mut ratatui::Frame<'_>) {
         // Sidebar on the left, main column takes the rest of the width.
         let (main_area, sidebar_area) = if self.sidebar_visible {
@@ -995,6 +1460,16 @@ impl App {
         let mut search_area = None;
         if let Some(area) = sidebar_area {
             search_area = self.draw_sidebar(frame, area);
+        }
+
+        if self.mode == Mode::Rewind {
+            self.draw_rewind(frame);
+            return;
+        }
+
+        if self.mode == Mode::FilePrompt {
+            self.draw_file_picker(frame);
+            return;
         }
 
         let cursor = match (&self.mode, self.file.as_ref()) {
@@ -1359,7 +1834,7 @@ impl App {
         let text = match self.mode {
             Mode::Insert => &self.input,
             Mode::Command | Mode::FilePrompt | Mode::WorkspacePrompt => &self.command,
-            Mode::Normal | Mode::Sidebar | Mode::SidebarSearch => return None,
+            Mode::Normal | Mode::Sidebar | Mode::SidebarSearch | Mode::Rewind => return None,
         };
         let prefix = u16::try_from(unicode_width::UnicodeWidthStr::width(
             Self::composer_prefix_span(self.mode).content.as_ref(),
@@ -1476,7 +1951,16 @@ fn spawn_turn(
     let provider = context.provider.clone();
     let model = context.model.clone();
     runtime.spawn(async move {
-        pump_turn(provider, ProviderRequest { model, prompt }, inbox).await;
+        pump_turn(
+            provider,
+            ProviderRequest {
+                model,
+                prompt,
+                ..Default::default()
+            },
+            inbox,
+        )
+        .await;
     });
 }
 
@@ -1753,6 +2237,7 @@ mod tests {
             ProviderRequest {
                 model: "test".to_owned(),
                 prompt: "hi".to_owned(),
+                ..Default::default()
             },
             tx,
         )
@@ -1833,6 +2318,44 @@ mod tests {
         KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)
     }
 
+    fn ctrl_key(character: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL)
+    }
+
+    /// Sends a prompt the way the composer does, then neutralizes the turn
+    /// state the real run loop would consume (no provider in unit tests).
+    fn send_prompt(app: &mut App, text: &str) {
+        app.mode = Mode::Insert;
+        type_text(app, text);
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.pending_prompt = None;
+        app.phase = Phase::Idle;
+        app.turn_started = None;
+    }
+
+    /// Runs `:rewind` through command mode.
+    fn open_rewind_via_command(app: &mut App) {
+        app.mode = Mode::Command;
+        type_text(app, "rewind");
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    }
+
+    /// Opens the file buffer, appends `text` at the cursor, saves with `:w`,
+    /// and closes the buffer with `:bd` so the composer is free again.
+    fn edit_and_save(app: &mut App, path: &Path, text: &str) {
+        app.file = Some(FileBuffer::open(path.to_path_buf()).expect("open"));
+        app.mode = Mode::Insert;
+        type_text(app, text);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE));
+        type_text(app, "w");
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE));
+        type_text(app, "bd");
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.file.is_none(), "buffer closed after :bd");
+    }
+
     #[test]
     fn ctrl_w_w_switches_between_buffers() {
         let mut app = test_app(Path::new("."));
@@ -1908,6 +2431,220 @@ mod tests {
         let file = app.file.as_ref().expect("file buffer");
         assert_eq!(file.lines, vec!["alpha", "beta", "gamma"]);
         std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn file_picker_search_navigation_preview_and_cancel() {
+        let directory = tempfile_dir("picker-ui");
+        std::fs::write(directory.join("a.txt"), "first preview").expect("write");
+        std::fs::write(directory.join("b.txt"), "second preview").expect("write");
+        let mut app = test_app(&directory);
+        app.on_key(ctrl_x_key(true));
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
+        assert_eq!(
+            app.file_picker.as_ref().expect("picker").preview,
+            "first preview"
+        );
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(
+            app.file_picker.as_ref().expect("picker").preview,
+            "second preview"
+        );
+        app.on_key(ctrl_key('k'));
+        assert_eq!(
+            app.file_picker.as_ref().expect("picker").preview,
+            "first preview"
+        );
+        app.on_key(ctrl_key('j'));
+        assert_eq!(
+            app.file_picker.as_ref().expect("picker").preview,
+            "second preview"
+        );
+        assert!(app.command.is_empty());
+        app.on_key(KeyEvent::new(KeyCode::Char('\u{b}'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.file_picker.as_ref().expect("picker").preview,
+            "first preview"
+        );
+        app.on_key(KeyEvent::new(KeyCode::Char('\n'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.file_picker.as_ref().expect("picker").preview,
+            "second preview"
+        );
+        let backend = TestBackend::new(160, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| app.draw(frame)).expect("draw");
+        let buffer = terminal.backend().buffer();
+        let rendered: String = (0..24)
+            .flat_map(|y| (0..160).map(move |x| buffer[(x, y)].symbol()))
+            .collect();
+        assert!(rendered.contains("Preview"));
+        assert!(rendered.contains("second preview"));
+        assert!(rendered.contains("b.txt"));
+        assert!(rendered.contains("Ctrl+j/k select"));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            app.file.as_ref().expect("opened file").lines,
+            vec!["second preview"]
+        );
+        app.on_key(ctrl_x_key(true));
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
+        type_text(&mut app, "nomatch");
+        assert!(app.file_picker.as_ref().expect("picker").matches.is_empty());
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::FilePrompt);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.file_picker.is_none());
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn rewind_restores_files_and_conversation() {
+        let directory = tempfile_dir("rewind-restore");
+        let file_path = directory.join("notes.txt");
+        std::fs::write(&file_path, "v1").expect("write fixture");
+
+        let mut app = test_app(&directory);
+        send_prompt(&mut app, "turn one");
+        edit_and_save(&mut app, &file_path, "X");
+        assert_eq!(std::fs::read_to_string(&file_path).expect("disk"), "Xv1");
+        send_prompt(&mut app, "turn two");
+        edit_and_save(&mut app, &file_path, "Y");
+        assert_eq!(std::fs::read_to_string(&file_path).expect("disk"), "YXv1");
+        assert_eq!(app.rewind_log.len(), 2);
+
+        // Reopen the buffer: its content matches the disk, so the restore
+        // may close it instead of discarding edits.
+        app.file = Some(FileBuffer::open(file_path.clone()).expect("reopen"));
+
+        open_rewind_via_command(&mut app);
+        assert_eq!(app.mode, Mode::Rewind);
+        // Two `Up` presses: newest checkpoint first, then checkpoint 0.
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            std::fs::read_to_string(&file_path).expect("disk"),
+            "v1",
+            "file restored to the checkpoint state"
+        );
+        assert_eq!(
+            app.last_prompt, None,
+            "conversation back before the first prompt"
+        );
+        assert!(app.response.is_empty());
+        assert_eq!(app.rewind_log.len(), 0, "superseded checkpoints dropped");
+        assert!(app.file.is_none(), "open buffer closed after restore");
+        assert!(app.message.contains("Rewound"));
+        assert!(app.message.contains("turn one"));
+        cleanup(&[directory]);
+    }
+
+    #[test]
+    fn rewind_conflict_blocks_restore() {
+        let directory = tempfile_dir("rewind-conflict");
+        let file_path = directory.join("notes.txt");
+        std::fs::write(&file_path, "v1").expect("write fixture");
+
+        let mut app = test_app(&directory);
+        send_prompt(&mut app, "turn one");
+        edit_and_save(&mut app, &file_path, "X");
+        send_prompt(&mut app, "turn two");
+        edit_and_save(&mut app, &file_path, "Y");
+        // Someone edits the file outside the TUI after the last tracked save.
+        std::fs::write(&file_path, "external").expect("external edit");
+
+        open_rewind_via_command(&mut app);
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            app.message.contains("Cannot rewind"),
+            "message: {}",
+            app.message
+        );
+        assert_eq!(
+            app.mode,
+            Mode::Rewind,
+            "a conflicted rewind keeps the menu open"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file_path).expect("disk"),
+            "external",
+            "conflicted files are never touched"
+        );
+        assert_eq!(app.rewind_log.len(), 2, "history is kept for inspection");
+        cleanup(&[directory]);
+    }
+
+    #[test]
+    fn rewind_target_code_only_keeps_conversation() {
+        let directory = tempfile_dir("rewind-code");
+        let file_path = directory.join("notes.txt");
+        std::fs::write(&file_path, "v1").expect("write fixture");
+
+        let mut app = test_app(&directory);
+        send_prompt(&mut app, "turn one");
+        edit_and_save(&mut app, &file_path, "X");
+        send_prompt(&mut app, "turn two");
+        edit_and_save(&mut app, &file_path, "Y");
+
+        open_rewind_via_command(&mut app);
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(std::fs::read_to_string(&file_path).expect("disk"), "v1");
+        assert_eq!(
+            app.last_prompt.as_deref(),
+            Some("turn two"),
+            "code-only rewind keeps the conversation"
+        );
+        assert!(app.message.contains("code only"));
+        cleanup(&[directory]);
+    }
+
+    #[test]
+    fn rewind_busy_and_empty_log_are_refused() {
+        let mut app = test_app(Path::new("."));
+        open_rewind_via_command(&mut app);
+        assert!(app.message.contains("No checkpoints yet"));
+        assert_eq!(app.mode, Mode::Normal);
+
+        send_prompt(&mut app, "hello");
+        app.phase = Phase::Busy;
+        open_rewind_via_command(&mut app);
+        assert!(app.message.contains("turn is running"));
+        assert_eq!(app.mode, Mode::Normal);
+
+        app.phase = Phase::Idle;
+        open_rewind_via_command(&mut app);
+        assert_eq!(app.mode, Mode::Rewind, "opens once the turn finished");
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn rewind_renders_menu() {
+        let mut app = test_app(Path::new("."));
+        send_prompt(&mut app, "first prompt");
+        app.open_rewind();
+        assert_eq!(app.mode, Mode::Rewind);
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| app.draw(frame)).expect("draw");
+        let buffer = terminal.backend().buffer();
+        let rendered: String = (0..24)
+            .flat_map(|y| (0..80).map(move |x| buffer[(x, y)].symbol()))
+            .collect();
+        assert!(rendered.contains("Rewind"));
+        assert!(rendered.contains("(current)"));
+        assert!(rendered.contains("first prompt"));
+        assert!(rendered.contains("no tracked file changes"));
+        assert!(rendered.contains("code + conversation"));
+        assert!(rendered.contains("Enter to continue"));
     }
 
     #[test]
@@ -2091,6 +2828,23 @@ mod tests {
         assert_eq!(app.sidebar_selected, 1, "cursor jumps to the first match");
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(app.active, 1, "Enter activates the highlighted match");
+        cleanup(&[first, second]);
+    }
+
+    #[test]
+    fn sidebar_search_ctrl_navigation_and_enter() {
+        let (mut app, first, second) = sidebar_app();
+        app.sidebar_visible = true;
+        app.mode = Mode::Sidebar;
+        app.on_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        app.on_key(ctrl_key('j'));
+        assert_eq!(app.sidebar_selected, 1);
+        app.on_key(ctrl_key('k'));
+        assert_eq!(app.sidebar_selected, 0);
+        app.on_key(ctrl_key('j'));
+        assert!(app.sidebar_query.is_empty());
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.active, 1);
         cleanup(&[first, second]);
     }
 
@@ -2299,11 +3053,8 @@ mod tests {
         type_text(&mut app, &outside.to_string_lossy());
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.file.is_none(), "out-of-workspace files must not open");
-        assert!(
-            app.message.contains("escapes workspace"),
-            "message: {}",
-            app.message
-        );
+        assert!(app.file_picker.as_ref().expect("picker").matches.is_empty());
+        assert_eq!(app.mode, Mode::FilePrompt);
         cleanup(&[first, second]);
     }
 

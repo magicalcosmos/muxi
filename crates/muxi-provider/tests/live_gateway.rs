@@ -30,10 +30,19 @@ async fn live_gateway_turn_completes() {
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| panic!("settings.json env.{name} is missing or empty"))
     };
+    // cc switch writes the Sonnet role mapping rather than ANTHROPIC_MODEL.
+    let model = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL"]
+        .into_iter()
+        .find_map(|name| {
+            env.get(name)
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+        })
+        .expect("settings.json has no usable model");
 
     let config = AnthropicConfig::new(
         SecretString::from(field("ANTHROPIC_AUTH_TOKEN").to_owned()),
-        field("ANTHROPIC_MODEL"),
+        model,
     )
     .with_base_url(field("ANTHROPIC_BASE_URL"))
     .with_auth_kind(AnthropicAuthKind::Bearer);
@@ -45,6 +54,20 @@ async fn live_gateway_turn_completes() {
             ProviderRequest {
                 model: String::new(),
                 prompt: "用一句话回答：1+1等于几？".to_owned(),
+                attachments: Vec::new(),
+                system: Some("You are concise. Always answer in Chinese.".to_owned()),
+                history: vec![
+                    muxi_provider::ChatMessage {
+                        role: muxi_provider::ChatRole::User,
+                        content: "我们在讨论算术。".to_owned(),
+                        attachments: Vec::new(),
+                    },
+                    muxi_provider::ChatMessage {
+                        role: muxi_provider::ChatRole::Assistant,
+                        content: "好的。".to_owned(),
+                        attachments: Vec::new(),
+                    },
+                ],
             },
             tx,
             tokio_util::sync::CancellationToken::new(),

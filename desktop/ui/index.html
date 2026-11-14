@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Muxi Studio</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><img class="brand-mark brand-img" src="brand.svg" alt=""><div><strong>MUXI</strong><small>WORKSPACE</small></div></div>
+      <div class="side-heading"><span data-i18n="workspaces">Workspaces</span><button class="icon-button" id="add-workspace" data-i18n-title="addWorkspace" data-i18n-aria="addWorkspace" title="Add workspace" aria-label="Add workspace">＋</button></div>
+      <nav id="workspaces" class="workspaces" data-i18n-aria="workspaceList" aria-label="Workspace list"></nav>
+      <button class="side-action" id="search-button"><span>⌕</span> <span data-i18n="searchFiles">Search files</span> <kbd>Ctrl P</kbd></button>
+      <div class="side-heading files-heading"><span data-i18n="files">Files</span><button class="icon-button small-icon" id="refresh-files" data-i18n-title="refreshFiles" data-i18n-aria="refreshFiles" title="Refresh files" aria-label="Refresh files">⟳</button></div>
+      <div id="file-tree" class="file-tree" role="tree" data-i18n-aria="fileTree" aria-label="File tree"></div>
+      <div class="sidebar-bottom"><div class="status-dot"></div><div><strong id="provider" data-i18n="connecting">Connecting</strong><small id="model" data-i18n="preparingWorkspace">Preparing workspace</small></div></div>
+    </aside>
+    <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-aria="resizeSidebar" data-i18n-title="resizeSidebarHint" aria-label="Resize sidebar" title="Drag to resize; arrow keys adjust; double-click resets"></div>
+    <main class="main">
+      <header class="topbar"><div class="breadcrumbs"><span id="workspace-name">Workspace</span><span class="separator">/</span><strong id="header-file">Get started</strong></div><div class="top-actions"><button class="text-button" id="settings-button" data-i18n-title="settings" data-i18n-aria="settings" title="Settings" aria-label="Settings">⚙</button><button class="text-button" id="rewind-button">↶ <span data-i18n="rewind">Rewind</span></button><button class="primary small" id="save-button" disabled><span data-i18n="saveFile">Save file</span> <kbd>Ctrl S</kbd></button></div></header>
+      <div class="content">
+        <section class="editor-panel" id="editor-panel" data-i18n-aria="editor" aria-label="File editor">
+          <div class="panel-header"><div><span class="eyebrow">EDITOR</span><h1 id="editor-title">Your workspace</h1><p id="editor-path">Select a file to start editing.</p></div><div class="panel-actions"><span class="file-indicator" id="file-indicator">Ready</span><button class="outline-button format-button" id="format-button" type="button" data-i18n="formatCode" data-i18n-title="formatCode" data-i18n-aria="formatCode" title="Format code" aria-label="Format code" disabled>Format code</button><button class="icon-button panel-collapse" id="show-chat" type="button" data-i18n-title="showChat" data-i18n-aria="showChat" title="Show AI assistant" aria-label="Show AI assistant" hidden>«</button><button class="icon-button panel-collapse" id="collapse-editor" type="button" data-i18n-title="collapseEditor" data-i18n-aria="collapseEditor" title="Collapse editor" aria-label="Collapse editor">«</button></div></div>
+          <div id="editor-empty" class="editor-empty"><div class="empty-icon">⌘</div><h2 data-i18n="startIdea">Start with an idea</h2><p data-i18n="startIdeaHint">Open a file to edit code, or explore with AI on the right.</p><button class="outline-button" id="empty-search">⌕ &nbsp; <span data-i18n="findFiles">Find files</span> <kbd>Ctrl P</kbd></button></div>
+          <div id="editor-wrap" class="editor-wrap" hidden><div id="gutter" class="gutter" aria-hidden="true"></div><pre id="highlight" class="highlight" aria-hidden="true"></pre><textarea id="editor" class="editor" spellcheck="false" data-i18n-aria="fileContent" aria-label="File content"></textarea><div id="complete" class="complete" role="listbox" data-i18n-aria="completionSuggestions" aria-label="Completion suggestions" hidden></div><div id="vi-command-bar" class="vi-command-bar" hidden><span>:</span><input id="vi-command" autocomplete="off" spellcheck="false" data-i18n-aria="vimCommand" aria-label="Vim command"></div></div>
+          <div id="editor-preview" class="editor-preview" hidden>
+            <div id="image-preview" class="image-preview" hidden>
+              <div class="preview-bar"><span class="preview-meta" id="image-meta"></span><div class="preview-actions"><button class="outline-button preview-toggle" id="image-fit" type="button" data-i18n="previewFit" aria-pressed="true">Fit</button><button class="outline-button preview-toggle" id="image-actual" type="button" data-i18n="previewActual" aria-pressed="false">100%</button></div></div>
+              <div class="image-stage" id="image-stage"><img id="preview-image" alt=""></div>
+            </div>
+            <div id="db-preview" class="db-preview" hidden>
+              <div class="preview-bar"><span class="preview-meta" id="db-meta"></span><span class="preview-badge" data-i18n="dbReadOnly">Read-only</span></div>
+              <div class="db-layout">
+                <aside class="db-tables" id="db-tables" role="tablist" data-i18n-aria="dbTables" aria-label="Tables"></aside>
+                <section class="db-pane">
+                  <div class="db-pane-head"><strong id="db-table-name"></strong><span id="db-table-count"></span></div>
+                  <div class="db-scroll"><table class="db-table"><thead id="db-head"></thead><tbody id="db-body"></tbody></table></div>
+                </section>
+              </div>
+            </div>
+            <div id="sheet-preview" class="sheet-preview" hidden>
+              <div class="preview-bar"><span class="preview-meta" id="sheet-meta"></span><div class="preview-actions"><button class="outline-button preview-toggle" id="sheet-open" type="button" data-i18n="openExternally">Open externally</button><span class="preview-badge" data-i18n="dbReadOnly">Read-only</span></div></div>
+              <div class="db-layout">
+                <aside class="db-tables" id="sheet-tabs" role="tablist" data-i18n-aria="worksheets" aria-label="Worksheets"></aside>
+                <section class="db-pane">
+                  <div class="db-pane-head"><strong id="sheet-name"></strong><span id="sheet-count"></span></div>
+                  <div class="db-scroll"><table class="db-table sheet-table"><thead id="sheet-head"></thead><tbody id="sheet-body"></tbody></table></div>
+                </section>
+              </div>
+            </div>
+            <div id="doc-preview" class="doc-preview" hidden>
+              <div class="preview-bar"><span class="preview-meta" id="doc-meta"></span><div class="preview-actions"><button class="outline-button preview-toggle" id="doc-open" type="button" data-i18n="openExternally">Open externally</button><span class="preview-badge" data-i18n="dbReadOnly">Read-only</span></div></div>
+              <div class="doc-scroll"><article class="doc-body" id="doc-body"></article><p class="doc-note" id="doc-note" hidden></p></div>
+            </div>
+          </div>
+          <div class="editor-footer"><div class="footer-left"><span id="vi-mode" class="vi-mode" hidden>NORMAL</span><span id="editor-status">No file open</span></div><span id="editor-lang">PLAIN TEXT</span></div>
+        </section>
+        <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-aria="resizePanels" data-i18n-title="resizePanelsHint" aria-label="Resize editor and assistant panels" title="Drag to resize; arrow keys adjust; double-click resets"></div>
+        <section class="chat-panel" id="chat-panel" data-i18n-aria="chat" aria-label="Chat">
+          <div class="chat-header"><img class="assistant-avatar brand-img" src="brand.svg" alt=""><div><strong id="assistant-name" data-i18n="aiAssistant">AI Assistant</strong><small data-i18n="aiAssistantSub">Here to help</small></div><span class="online-dot"></span><select class="mode-select header-mode-select" id="mode-select" data-i18n-aria="aiMode" aria-label="AI mode"><option value="manual" data-i18n="modeManual">Manual</option><option value="auto" data-i18n="modeAuto">Auto</option><option value="plan" data-i18n="modePlan">Plan</option></select><span class="sr-only" id="mode-hint"></span><button class="icon-button panel-collapse" id="show-editor" type="button" data-i18n-title="showEditor" data-i18n-aria="showEditor" title="Show editor" aria-label="Show editor" hidden>»</button><button class="icon-button panel-collapse" id="collapse-chat" type="button" data-i18n-title="collapseChat" data-i18n-aria="collapseChat" title="Collapse AI assistant" aria-label="Collapse AI assistant">»</button></div>
+          <div class="messages" id="messages" aria-live="polite"><div class="welcome"><img class="welcome-icon brand-img" src="brand.svg" alt=""><h2 data-i18n="welcomeTitle">Hi, how can I help?</h2><p data-i18n="welcomeHint">Ask questions, explore code, or build something together.</p></div></div>
+          <form id="prompt-form" class="composer">
+            <div id="mention-menu" class="mention-menu" role="listbox" data-i18n-aria="fileMentions" aria-label="File mentions" hidden></div>
+            <div id="attachments" class="attachments" hidden data-i18n-aria="attachments" aria-label="Attachments"></div>
+            <label class="sr-only" for="prompt" data-i18n="inputMessage">Message</label>
+            <textarea id="prompt" rows="2" data-i18n-placeholder="promptPlaceholder" placeholder="Ask, create, or start a task. @ to attach project files." aria-autocomplete="list" aria-controls="mention-menu" aria-expanded="false" required></textarea>
+            <div class="composer-bottom">
+              <div class="composer-tools">
+                <button class="composer-icon" id="attach-button" type="button" data-i18n-title="attachFiles" data-i18n-aria="attachFiles" title="Attach files" aria-label="Attach files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+                <button class="composer-icon" id="voice-button" type="button" data-i18n-title="voiceInput" data-i18n-aria="voiceInput" title="Dictate" aria-label="Dictate" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M9 21h6"/></svg></button>
+                <button class="composer-icon composer-expand" id="expand-composer" type="button" data-i18n-title="expandComposer" data-i18n-aria="expandComposer" title="Expand input" aria-label="Expand input" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg></button>
+                <span class="sr-only" data-i18n="sendHint">Enter to send · Shift+Enter for newline</span>
+              </div>
+              <div class="composer-controls">
+                <select class="mode-select model-select" id="model-select" data-i18n-aria="aiModel" aria-label="AI model" hidden></select>
+                <button class="composer-icon composer-audio" id="read-aloud" type="button" data-i18n-title="readAloud" data-i18n-aria="readAloud" title="Read the last reply aloud" aria-label="Read the last reply aloud" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg></button>
+                <button class="send-button" id="send-button" type="submit" data-i18n-aria="sendMessage" aria-label="Send message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6l2.7 6.9 9.9 1.5-9.9 1.5z"/></svg></button>
+              </div>
+            </div>
+          </form>
+          <p class="chat-disclaimer" data-i18n="disclaimer">AI-generated content may be inaccurate; verify important information.</p>
+        </section>
+        <footer class="statusbar" id="statusbar">
+          <button class="status-item" id="status-project" type="button" aria-haspopup="menu" data-i18n-title="switchMainProject" title="Switch main project" aria-label="Switch main project"><span class="status-icon" aria-hidden="true">▧</span><span class="status-label" id="status-project-name">—</span><span class="status-path" id="status-project-path"></span></button>
+          <span class="status-separator" aria-hidden="true"></span>
+          <button class="status-item" id="status-branch" type="button" aria-haspopup="menu" data-i18n-title="switchBranch" title="Switch branch" aria-label="Switch branch" disabled><span class="status-icon" aria-hidden="true">⑂</span><span class="status-label" id="status-branch-name">—</span></button>
+          <div class="status-tokens" id="status-tokens" role="group">
+            <span class="status-token" id="status-token-input"><span class="token-arrow" aria-hidden="true">↑</span><span id="token-input">0</span></span>
+            <span class="status-token" id="status-token-output"><span class="token-arrow" aria-hidden="true">↓</span><span id="token-output">0</span></span>
+          </div>
+        </footer>
+      </div>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="alert" hidden></div>
+  <div id="context-menu" class="context-menu" role="menu" hidden></div>
+  <dialog id="search-dialog" class="modal search-modal"><div class="search-input-wrap"><span>⌕</span><input id="search-input" data-i18n-placeholder="searchPlaceholder" placeholder="Search workspace files..." autocomplete="off" data-i18n-aria="searchFiles" aria-label="Search files"><kbd>ESC</kbd></div><div id="search-results" class="search-results" role="listbox" data-i18n-aria="searchResults" aria-label="File search results"></div><div class="modal-footer"><span data-i18n="selectHint">↑↓ / Ctrl J K to select</span><span data-i18n="openHint">↵ to open</span></div></dialog>
+  <dialog id="rewind-dialog" class="modal rewind-modal"><div class="modal-heading"><div><span class="eyebrow">HISTORY</span><h2 data-i18n="historyTitle">Rewind</h2><p data-i18n="historyHint">Choose a checkpoint to restore an earlier state.</p></div><button class="icon-button" id="close-rewind" data-i18n-aria="close" aria-label="Close">×</button></div><div id="rewind-list" class="rewind-list"></div><div class="rewind-options"><label><input type="checkbox" id="rewind-code" checked> <span data-i18n="restoreFiles">Restore files</span></label><label><input type="checkbox" id="rewind-conversation" checked> <span data-i18n="restoreConversation">Restore conversation</span></label></div><div class="rewind-actions"><button class="outline-button" id="cancel-rewind" data-i18n="cancel">Cancel</button><button class="primary" id="apply-rewind" data-i18n="restoreCheckpoint" disabled>Restore checkpoint</button></div></dialog>
+  <dialog id="workspace-dialog" class="modal workspace-modal"><div class="modal-heading"><div><span class="eyebrow">WORKSPACE</span><h2 data-i18n="newWorkspace">New workspace</h2><p data-i18n="newWorkspaceHint">Name the workspace, then add its project folders.</p></div><button class="icon-button" id="close-workspace" data-i18n-aria="close" aria-label="Close">×</button></div><form id="workspace-form" class="workspace-form"><label class="setting-field"><span data-i18n="workspaceName">Workspace name</span><input id="new-workspace-name" type="text" maxlength="80" autocomplete="off" data-i18n-placeholder="workspaceNamePlaceholder" placeholder="For example: muxi product" required></label><div class="rewind-actions"><button type="button" class="outline-button" id="cancel-workspace" data-i18n="cancel">Cancel</button><button type="submit" class="primary" data-i18n="createWorkspace">Create workspace</button></div></form></dialog>
+  <dialog id="settings-dialog" class="modal settings-modal">
+    <div class="settings-shell">
+      <aside class="settings-nav">
+        <div class="settings-nav-heading" data-i18n="settingsTitle">Settings</div>
+        <div class="settings-nav-list" id="settings-nav" role="tablist" aria-orientation="vertical">
+          <button class="settings-nav-item active" id="settings-tab-general" type="button" role="tab" aria-selected="true" aria-controls="settings-pane-general" data-settings-section="general" data-i18n="settingsGeneral">General</button>
+          <button class="settings-nav-item" id="settings-tab-appearance" type="button" role="tab" aria-selected="false" aria-controls="settings-pane-appearance" tabindex="-1" data-settings-section="appearance" data-i18n="settingsAppearance">Appearance</button>
+          <button class="settings-nav-item" id="settings-tab-agents" type="button" role="tab" aria-selected="false" aria-controls="settings-pane-agents" tabindex="-1" data-settings-section="agents" data-i18n="settingsAgents">Agents</button>
+        </div>
+      </aside>
+      <section class="settings-content">
+        <div class="modal-heading">
+          <div><span class="eyebrow">SETTINGS</span><h2 id="settings-section-title">General</h2><p id="settings-section-hint">Language and display preferences.</p></div>
+          <button class="icon-button" id="close-settings" data-i18n-aria="close" aria-label="Close">×</button>
+        </div>
+        <div class="settings-body">
+          <div class="settings-pane" id="settings-pane-general" role="tabpanel" aria-labelledby="settings-tab-general" data-settings-pane="general">
+            <label class="setting-row"><span data-i18n="language">Language</span><select id="setting-language" autocomplete="off"><option value="en">English</option><option value="zh">简体中文</option></select></label>
+            <p class="setting-note" data-i18n="languageNote">The interface language changes immediately.</p>
+          </div>
+          <div class="settings-pane" id="settings-pane-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance" data-settings-pane="appearance" hidden>
+            <div class="setting-label"><span data-i18n="avatar">Avatar</span><small data-i18n="avatarHint">Shown next to your messages.</small></div>
+            <div id="avatar-options" class="avatar-options" role="radiogroup" data-i18n-aria="avatar" aria-label="Avatar"></div>
+          </div>
+          <div class="settings-pane" id="settings-pane-agents" role="tabpanel" aria-labelledby="settings-tab-agents" data-settings-pane="agents" hidden>
+            <div class="setting-label"><span data-i18n="agent">Agent</span><small data-i18n="agentHint">Name and behaviour of the assistant.</small></div>
+            <label class="setting-field"><span data-i18n="agentName">Name</span><input id="setting-agent-name" type="text" maxlength="40" autocomplete="off" data-i18n-placeholder="agentNamePlaceholder" placeholder="AI Assistant"></label>
+            <label class="setting-field"><span data-i18n="agentInstructions">Custom instructions</span><textarea id="setting-agent-instructions" rows="4" maxlength="8000" data-i18n-placeholder="agentInstructionsPlaceholder" placeholder="For example: always answer in Chinese, be concise, prefer Rust examples."></textarea></label>
+            <div class="setting-block agent-routes"><div class="setting-label"><span data-i18n="agentRoutes">Routes</span><small data-i18n="agentRoutesHint">Add providers and choose the one this agent uses.</small></div><button class="outline-button route-add" id="agent-route-add" type="button" data-i18n="routeAdd">Add route</button><form id="agent-route-form" class="agent-route-form" autocomplete="off" hidden><div class="setting-label"><span id="agent-route-form-title">Add route</span></div><label class="setting-field"><span data-i18n="routeName">Name</span><input id="agent-route-name" type="text" maxlength="60" required data-i18n-placeholder="routeNamePlaceholder" placeholder="Vendor or router name"></label><label class="setting-field"><span data-i18n="routeUrl">Request URL</span><input id="agent-route-url" type="url" maxlength="500" required data-i18n-placeholder="routeUrlPlaceholder" placeholder="https://api.vendor.com"><small class="setting-hint" data-i18n="routeUrlHint">Base URL; /v1/messages is added automatically.</small></label><label class="setting-field"><span data-i18n="routeApiKey">API key</span><input id="agent-route-key" type="password" maxlength="1000" data-i18n-placeholder="routeApiKeyPlaceholder" placeholder="Paste the provider API key"><small class="setting-hint" data-i18n="routeKeyHint">Stored locally and sent only to this provider. Leave blank when editing to keep the saved key.</small></label><label class="setting-field"><span data-i18n="routeModel">Model name</span><input id="agent-route-model" type="text" maxlength="200" required data-i18n-placeholder="routeModelPlaceholder" placeholder="model-name"></label><label class="setting-field"><span data-i18n="routeAuth">Auth header</span><select id="agent-route-auth" autocomplete="off"><option value="bearer" data-i18n="routeAuthBearer">Authorization: Bearer</option><option value="api_key" data-i18n="routeAuthApiKey">x-api-key</option></select></label><p class="setting-note route-error" id="agent-route-error" hidden></p><div class="route-form-actions"><button class="outline-button" id="agent-route-cancel" type="button" data-i18n="cancel">Cancel</button><button class="primary" id="agent-route-save" type="submit" data-i18n="routeSave">Save route</button></div></form><div id="agent-route-list" class="agent-route-list" role="radiogroup" data-i18n-aria="agentRoutes" aria-label="Routes"></div></div>
+            <p class="setting-note" data-i18n="agentNote">Applied to every project on this computer.</p>
+          </div>
+        </div>
+        <div class="rewind-actions"><button class="primary" id="done-settings" data-i18n="done">Done</button></div>
+      </section>
+    </div>
+  </dialog>
+</body>
+</html>

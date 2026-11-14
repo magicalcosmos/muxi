@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-dialog",
+  "description": "Main window folder selection only",
+  "windows": ["main"],
+  "permissions": ["core:event:default", "dialog:allow-open"]
+}

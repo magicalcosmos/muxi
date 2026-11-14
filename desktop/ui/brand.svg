@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="120 120 784 784" width="784" height="784">
+  <defs>
+    <linearGradient id="hexFill" x1="300" y1="190" x2="740" y2="840" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b8f6ff"/>
+      <stop offset="0.28" stop-color="#6f92ff"/>
+      <stop offset="0.62" stop-color="#8a5cff"/>
+      <stop offset="1" stop-color="#3c218f"/>
+    </linearGradient>
+    <linearGradient id="hexRim" x1="250" y1="220" x2="800" y2="850" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d9fbff"/>
+      <stop offset="0.35" stop-color="#79d9ff"/>
+      <stop offset="0.7" stop-color="#a583ff"/>
+      <stop offset="1" stop-color="#4a2c9e"/>
+    </linearGradient>
+    <linearGradient id="mFill" x1="360" y1="340" x2="660" y2="690" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#10131f"/>
+      <stop offset="0.5" stop-color="#070912"/>
+      <stop offset="1" stop-color="#010208"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="240" y1="190" x2="560" y2="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="0.6" stop-color="#bfe9ff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="hexGlow" x="-45%" y="-45%" width="190%" height="190%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+    <filter id="softGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+    <clipPath id="hexClip">
+      <polygon points="512,190 791,351 791,673 512,834 233,673 233,351"/>
+    </clipPath>
+  </defs>
+
+  <polygon points="512,190 791,351 791,673 512,834 233,673 233,351"
+           fill="none" stroke="#66d9ff" stroke-opacity="0.5" stroke-width="18" filter="url(#hexGlow)"/>
+  <polygon points="512,190 791,351 791,673 512,834 233,673 233,351" fill="url(#hexFill)"/>
+
+  <g clip-path="url(#hexClip)">
+    <polygon points="512,512 512,190 791,351" fill="#ffffff" opacity="0.14"/>
+    <polygon points="512,512 791,351 791,673" fill="#05030f" opacity="0.16"/>
+    <polygon points="512,512 791,673 512,834" fill="#ffffff" opacity="0.05"/>
+    <polygon points="512,512 512,834 233,673" fill="#05030f" opacity="0.22"/>
+    <polygon points="512,512 233,673 233,351" fill="#ffffff" opacity="0.1"/>
+    <polygon points="512,512 233,351 512,190" fill="#aef2ff" opacity="0.18"/>
+    <g stroke="#e8fbff" stroke-opacity="0.22" stroke-width="2">
+      <path d="M512 190L512 512M791 351L512 512M791 673L512 512M512 834L512 512M233 673L512 512M233 351L512 512"/>
+    </g>
+    <polygon points="512,190 791,351 791,673 512,834 233,673 233,351"
+             fill="none" stroke="#ffffff" stroke-opacity="0.38" stroke-width="3"/>
+    <polygon points="512,244 726,368 726,656 512,780 298,656 298,368"
+             fill="none" stroke="#dff8ff" stroke-opacity="0.16" stroke-width="2"/>
+    <polygon points="233,351 512,190 610,246 331,470" fill="url(#spec)"/>
+    <polygon points="233,351 512,190 546,210 267,410" fill="#ffffff" opacity="0.12"/>
+    <ellipse cx="512" cy="512" rx="250" ry="250" fill="#ffffff" opacity="0.04"/>
+  </g>
+
+  <polygon points="512,190 791,351 791,673 512,834 233,673 233,351"
+           fill="none" stroke="url(#hexRim)" stroke-width="7"/>
+  <path d="M233 351L512 190L791 351" fill="none" stroke="#e6fdff" stroke-opacity="0.85" stroke-width="6" filter="url(#softGlow)"/>
+  <path d="M233 351L512 190L791 351" fill="none" stroke="#ffffff" stroke-opacity="0.75" stroke-width="2.5"/>
+  <path d="M791 673L512 834L233 673" fill="none" stroke="#8a5cff" stroke-opacity="0.55" stroke-width="5" filter="url(#softGlow)"/>
+
+  <g>
+    <path d="M347 682V342H439L512 485L585 342H677V682H585V485L512 628L439 485V682Z"
+          fill="#0d0722" opacity="0.7" transform="translate(17 23)"/>
+    <path d="M347 682V342H439L512 485L585 342H677V682H585V485L512 628L439 485V682Z"
+          fill="#2a1866" opacity="0.9" transform="translate(9 12)"/>
+    <path d="M347 682V342H439L512 485L585 342H677V682H585V485L512 628L439 485V682Z" fill="url(#mFill)"/>
+    <path d="M347 682V342H439L512 485L585 342H677V682H585V485L512 628L439 485V682Z"
+          fill="none" stroke="#9fe9ff" stroke-opacity="0.42" stroke-width="2.5"/>
+    <path d="M347 682V342H439L512 485" fill="none" stroke="#e6fbff" stroke-opacity="0.55" stroke-width="3"/>
+    <path d="M585 342H677V682" fill="none" stroke="#6a49d6" stroke-opacity="0.45" stroke-width="2.5"/>
+    <path d="M439 342L512 485L585 342" fill="none" stroke="#c7f4ff" stroke-opacity="0.35" stroke-width="2.5"/>
+  </g>
+
+  <g transform="translate(742 286)">
+    <path d="M0 -30L6 -6L30 0L6 6L0 30L-6 6L-30 0L-6 -6Z" fill="#d8fbff" opacity="0.9" filter="url(#softGlow)"/>
+    <path d="M0 -18L3.5 -3.5L18 0L3.5 3.5L0 18L-3.5 3.5L-18 0L-3.5 -3.5Z" fill="#ffffff"/>
+  </g>
+</svg>

@@ -1,0 +1,29 @@
+[package]
+name = "muxi-desktop"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+muxi-provider = { path = "../../crates/muxi-provider" }
+muxi-store = { path = "../../crates/muxi-store" }
+muxi-tools = { path = "../../crates/muxi-tools" }
+rusqlite = { version = "0.38", features = ["bundled"] }
+calamine = { version = "0.38", features = ["dates"] }
+quick-xml = "0.42"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+anyhow = "1"
+directories = "6"
+secrecy = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "0.9"
+tokio = { version = "1", features = ["sync", "rt"] }
+tokio-util = "0.7"

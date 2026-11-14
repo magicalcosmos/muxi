@@ -9,7 +9,8 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Provider, ProviderCapabilities, ProviderError, ProviderEvent, ProviderRequest, StopReason,
+    Attachment, AttachmentKind, Provider, ProviderCapabilities, ProviderError, ProviderEvent,
+    ProviderRequest, StopReason, tool_markup::ToolMarkupFilter,
 };
 
 const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
@@ -81,6 +82,53 @@ impl AnthropicProvider {
         let base = self.config.base_url.trim_end_matches('/');
         format!("{base}/v1/messages")
     }
+
+    /// Builds the Messages API body: optional conversation-wide `system`
+    /// instructions, the earlier turns, then the current prompt as the last
+    /// user message. Consecutive messages with the same role are merged,
+    /// because Anthropic-compatible gateways disagree on whether they accept
+    /// them.
+    fn request_body(&self, request: &ProviderRequest) -> serde_json::Value {
+        let model = if request.model.is_empty() {
+            self.config.model.clone()
+        } else {
+            request.model.clone()
+        };
+        let mut messages: Vec<serde_json::Value> = Vec::new();
+        for message in &request.history {
+            // Older stored replies may contain tool-call markup printed as
+            // plain text; never echo it back to the model.
+            let content = if message.role == crate::ChatRole::Assistant {
+                crate::tool_markup::strip(&message.content)
+            } else {
+                message.content.clone()
+            };
+            push_message(
+                &mut messages,
+                message.role.as_str(),
+                message_content(&content, &message.attachments),
+            );
+        }
+        push_message(
+            &mut messages,
+            "user",
+            message_content(&request.prompt, &request.attachments),
+        );
+        let mut body = serde_json::json!({
+            "model": model,
+            "max_tokens": self.config.max_tokens,
+            "stream": true,
+            "messages": messages
+        });
+        if let Some(system) = request
+            .system
+            .as_deref()
+            .filter(|system| !system.trim().is_empty())
+        {
+            body["system"] = serde_json::Value::String(system.to_owned());
+        }
+        body
+    }
 }
 
 #[async_trait]
@@ -101,19 +149,7 @@ impl Provider for AnthropicProvider {
         events: tokio::sync::mpsc::Sender<ProviderEvent>,
         cancel: CancellationToken,
     ) -> Result<(), ProviderError> {
-        let model = if request.model.is_empty() {
-            self.config.model.clone()
-        } else {
-            request.model
-        };
-        let body = serde_json::json!({
-            "model": model,
-            "max_tokens": self.config.max_tokens,
-            "stream": true,
-            "messages": [
-                { "role": "user", "content": request.prompt }
-            ]
-        });
+        let body = self.request_body(&request);
 
         let request = self.client.post(self.messages_url());
         let request = match self.config.auth_kind {
@@ -189,6 +225,8 @@ struct SseDecoder {
     stop_reason: Option<StopReason>,
     saw_message_stop: bool,
     finished_sent: bool,
+    /// Removes tool-call markup that the model prints as ordinary text.
+    markup: ToolMarkupFilter,
 }
 
 impl SseDecoder {
@@ -200,6 +238,7 @@ impl SseDecoder {
             stop_reason: None,
             saw_message_stop: false,
             finished_sent: false,
+            markup: ToolMarkupFilter::new(),
         }
     }
 
@@ -318,11 +357,22 @@ impl SseDecoder {
                 })?;
                 match message {
                     StreamMessage::MessageStart { message } => Ok(vec![ProviderEvent::Usage {
-                        input_tokens: message.usage.input_tokens,
+                        input_tokens: message
+                            .usage
+                            .input_tokens
+                            .saturating_add(message.usage.cache_creation_input_tokens)
+                            .saturating_add(message.usage.cache_read_input_tokens),
                         output_tokens: message.usage.output_tokens,
                     }]),
                     StreamMessage::ContentBlockDelta { delta } => match delta {
-                        Delta::Text { text } => Ok(vec![ProviderEvent::TextDelta(text)]),
+                        Delta::Text { text } => {
+                            let text = self.markup.push(&text);
+                            Ok(if text.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![ProviderEvent::TextDelta(text)]
+                            })
+                        }
                         Delta::Thinking { thinking } => {
                             Ok(vec![ProviderEvent::ThinkingDelta(thinking)])
                         }
@@ -339,7 +389,14 @@ impl SseDecoder {
                     }
                     StreamMessage::MessageStop => {
                         self.saw_message_stop = true;
-                        Ok(Vec::new())
+                        // Release any text the filter held back as a possible
+                        // marker prefix before the turn is marked finished.
+                        let text = self.markup.finish();
+                        Ok(if text.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![ProviderEvent::TextDelta(text)]
+                        })
                     }
                     StreamMessage::Error { error } => Err(ProviderError::Failed(format!(
                         "anthropic stream error ({}): {}",
@@ -363,6 +420,85 @@ impl SseDecoder {
         })?;
         self.finished_sent = true;
         Ok(Some(ProviderEvent::Finished { stop_reason }))
+    }
+}
+
+/// Appends one message to an Anthropic `messages` array, merging it into the
+/// previous message when the role repeats.
+fn push_message(messages: &mut Vec<serde_json::Value>, role: &str, content: serde_json::Value) {
+    if let Some(last) = messages.last_mut()
+        && last.get("role").and_then(serde_json::Value::as_str) == Some(role)
+    {
+        let previous = last
+            .get_mut("content")
+            .map_or(serde_json::Value::Null, serde_json::Value::take);
+        last["content"] = match (previous, content) {
+            (serde_json::Value::String(previous), serde_json::Value::String(content)) => {
+                serde_json::Value::String(format!("{previous}\n\n{content}"))
+            }
+            (previous, content) => {
+                let mut blocks = content_blocks(previous);
+                blocks.extend(content_blocks(content));
+                serde_json::Value::Array(blocks)
+            }
+        };
+        return;
+    }
+    messages.push(serde_json::json!({ "role": role, "content": content }));
+}
+
+/// Message content for one turn: a plain string when there are no
+/// attachments (so gateways that only accept text keep working), otherwise an
+/// Anthropic content-block array.
+fn message_content(text: &str, attachments: &[Attachment]) -> serde_json::Value {
+    if attachments.is_empty() {
+        return serde_json::Value::String(text.to_owned());
+    }
+    let mut blocks: Vec<serde_json::Value> = Vec::new();
+    if !text.is_empty() {
+        blocks.push(text_block(text));
+    }
+    blocks.extend(attachments.iter().map(attachment_block));
+    serde_json::Value::Array(blocks)
+}
+
+fn text_block(text: &str) -> serde_json::Value {
+    serde_json::json!({ "type": "text", "text": text })
+}
+
+fn attachment_block(attachment: &Attachment) -> serde_json::Value {
+    match attachment.kind {
+        AttachmentKind::Image => serde_json::json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": attachment.media_type,
+                "data": attachment.data,
+            }
+        }),
+        AttachmentKind::Document => serde_json::json!({
+            "type": "document",
+            "source": {
+                "type": "base64",
+                "media_type": attachment.media_type,
+                "data": attachment.data,
+            }
+        }),
+        AttachmentKind::Text => text_block(&format!(
+            "Attached file: {}\n\n{}",
+            attachment.name, attachment.data
+        )),
+    }
+}
+
+/// Normalizes already-built message content into content blocks.
+fn content_blocks(content: serde_json::Value) -> Vec<serde_json::Value> {
+    match content {
+        serde_json::Value::Null => Vec::new(),
+        serde_json::Value::String(text) if text.is_empty() => Vec::new(),
+        serde_json::Value::String(text) => vec![text_block(&text)],
+        serde_json::Value::Array(blocks) => blocks,
+        other => vec![other],
     }
 }
 
@@ -433,11 +569,19 @@ struct MessageBody {
 }
 
 #[derive(Debug, Deserialize, Default)]
+// Field names mirror the provider's usage JSON keys.
+#[allow(clippy::struct_field_names)]
 struct InputUsage {
     #[serde(default)]
     input_tokens: u64,
     #[serde(default)]
     output_tokens: u64,
+    /// Prompt tokens served from or written to the provider's cache. The live
+    /// token counter reports the whole prompt, so these count as input.
+    #[serde(default)]
+    cache_creation_input_tokens: u64,
+    #[serde(default)]
+    cache_read_input_tokens: u64,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -531,6 +675,24 @@ mod tests {
             events.push(terminal);
         }
         Ok(events)
+    }
+
+    #[test]
+    fn counts_cached_prompt_tokens_as_input() {
+        let bytes = b"event: message_start\n\
+data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":24000,\"output_tokens\":1}}}\n\n\
+event: message_delta\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{}}\n\n\
+event: message_stop\n\
+data: {\"type\":\"message_stop\"}\n\n";
+        let events = run_decoder(bytes).expect("decode");
+        assert_eq!(
+            events.first(),
+            Some(&ProviderEvent::Usage {
+                input_tokens: 24103,
+                output_tokens: 1
+            })
+        );
     }
 
     #[test]
@@ -801,5 +963,261 @@ mod tests {
     fn rejects_message_stop_without_stop_reason() {
         let result = run_decoder(b"data: {\"type\":\"message_stop\"}\n\n");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn strips_tool_markup_printed_as_text() {
+        let payload = concat!(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"我先阅读项目的基础配置。\\n\\n<｜｜DSML｜｜ calls>\\n<｜｜DSML｜｜ invoke name=\\\"Bash\\\">\\n<｜｜DSML｜｜ parameter name=\\\"command\\\">ls</｜｜DSML｜｜ parameter>\\n</｜｜DSML｜｜ invoke>\\n</｜｜DSML｜｜ calls>\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let events = run_decoder(payload.as_bytes()).expect("decode");
+        let text: String = events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::TextDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "我先阅读项目的基础配置。\n\n");
+        assert!(matches!(
+            events.last(),
+            Some(ProviderEvent::Finished {
+                stop_reason: StopReason::EndTurn
+            })
+        ));
+    }
+
+    #[test]
+    fn strips_tool_markup_split_across_deltas() {
+        let payload = concat!(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"before <｜\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"｜DSML｜｜ calls><｜｜DSML｜｜ invoke name=\\\"Read\\\">\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"</｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls> after\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let events = run_decoder(payload.as_bytes()).expect("decode");
+        let text: String = events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::TextDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "before  after");
+    }
+
+    #[test]
+    fn flushes_text_withheld_as_a_marker_prefix_at_message_stop() {
+        let payload = concat!(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a <\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let events = run_decoder(payload.as_bytes()).expect("decode");
+        let text: String = events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::TextDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "a <");
+    }
+
+    fn test_provider() -> AnthropicProvider {
+        AnthropicProvider::new(AnthropicConfig::new(
+            SecretString::from("test-key".to_owned()),
+            "default-model",
+        ))
+    }
+
+    #[test]
+    fn body_carries_system_history_and_current_prompt() {
+        use crate::{ChatMessage, ChatRole};
+
+        let body = test_provider().request_body(&ProviderRequest {
+            model: "test-model".to_owned(),
+            prompt: "latest question".to_owned(),
+            attachments: Vec::new(),
+            system: Some("You are helpful.".to_owned()),
+            history: vec![
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "first question".to_owned(),
+                    attachments: Vec::new(),
+                },
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: "first answer".to_owned(),
+                    attachments: Vec::new(),
+                },
+            ],
+        });
+        assert_eq!(body["model"], "test-model");
+        assert_eq!(body["system"], "You are helpful.");
+        let messages = body["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"], "first question");
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["content"], "first answer");
+        assert_eq!(messages[2]["role"], "user");
+        assert_eq!(messages[2]["content"], "latest question");
+    }
+
+    #[test]
+    fn history_tool_markup_is_not_sent_back() {
+        use crate::{ChatMessage, ChatRole};
+
+        let body = test_provider().request_body(&ProviderRequest {
+            model: String::new(),
+            prompt: "continue".to_owned(),
+            attachments: Vec::new(),
+            system: None,
+            history: vec![
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "read the project".to_owned(),
+                    attachments: Vec::new(),
+                },
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: "Let me look.\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"Bash\">\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>".to_owned(),
+                    attachments: Vec::new(),
+                },
+            ],
+        });
+        let messages = body["messages"].as_array().expect("messages array");
+        assert_eq!(messages[1]["content"], "Let me look.\n\n");
+    }
+
+    #[test]
+    fn body_omits_empty_system_and_merges_repeated_roles() {
+        use crate::{ChatMessage, ChatRole};
+
+        let body = test_provider().request_body(&ProviderRequest {
+            model: String::new(),
+            prompt: "second".to_owned(),
+            attachments: Vec::new(),
+            system: Some("   ".to_owned()),
+            history: vec![
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "first".to_owned(),
+                    attachments: Vec::new(),
+                },
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "unanswered".to_owned(),
+                    attachments: Vec::new(),
+                },
+            ],
+        });
+        assert!(body.get("system").is_none());
+        assert_eq!(body["model"], "default-model");
+        let messages = body["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 1, "consecutive user turns are merged");
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"], "first\n\nunanswered\n\nsecond");
+    }
+
+    #[test]
+    fn body_sends_attachments_as_content_blocks() {
+        use crate::{Attachment, AttachmentKind};
+
+        let body = test_provider().request_body(&ProviderRequest {
+            model: String::new(),
+            prompt: "what is in these files?".to_owned(),
+            attachments: vec![
+                Attachment {
+                    name: "screen.png".to_owned(),
+                    media_type: "image/png".to_owned(),
+                    kind: AttachmentKind::Image,
+                    data: "aW1hZ2U=".to_owned(),
+                },
+                Attachment {
+                    name: "notes.txt".to_owned(),
+                    media_type: "text/plain".to_owned(),
+                    kind: AttachmentKind::Text,
+                    data: "hello notes".to_owned(),
+                },
+                Attachment {
+                    name: "spec.pdf".to_owned(),
+                    media_type: "application/pdf".to_owned(),
+                    kind: AttachmentKind::Document,
+                    data: "cGRm".to_owned(),
+                },
+            ],
+            system: None,
+            history: Vec::new(),
+        });
+        let blocks = body["messages"][0]["content"]
+            .as_array()
+            .expect("content blocks");
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[0]["text"], "what is in these files?");
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["source"]["media_type"], "image/png");
+        assert_eq!(blocks[1]["source"]["data"], "aW1hZ2U=");
+        assert_eq!(blocks[2]["type"], "text");
+        assert_eq!(blocks[2]["text"], "Attached file: notes.txt\n\nhello notes");
+        assert_eq!(blocks[3]["type"], "document");
+        assert_eq!(blocks[3]["source"]["media_type"], "application/pdf");
+    }
+
+    #[test]
+    fn attachment_only_prompts_omit_the_empty_text_block() {
+        use crate::{Attachment, AttachmentKind};
+
+        let body = test_provider().request_body(&ProviderRequest {
+            model: String::new(),
+            prompt: String::new(),
+            attachments: vec![Attachment {
+                name: "photo.jpg".to_owned(),
+                media_type: "image/jpeg".to_owned(),
+                kind: AttachmentKind::Image,
+                data: "cGhvdG8=".to_owned(),
+            }],
+            system: None,
+            history: Vec::new(),
+        });
+        let blocks = body["messages"][0]["content"]
+            .as_array()
+            .expect("content blocks");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["type"], "image");
+    }
+
+    #[test]
+    fn repeated_user_turns_merge_into_content_blocks() {
+        use crate::{Attachment, AttachmentKind, ChatMessage, ChatRole};
+
+        let body = test_provider().request_body(&ProviderRequest {
+            model: String::new(),
+            prompt: "and this one?".to_owned(),
+            attachments: vec![Attachment {
+                name: "chart.png".to_owned(),
+                media_type: "image/png".to_owned(),
+                kind: AttachmentKind::Image,
+                data: "Y2hhcnQ=".to_owned(),
+            }],
+            system: None,
+            history: vec![ChatMessage {
+                role: ChatRole::User,
+                content: "first".to_owned(),
+                attachments: Vec::new(),
+            }],
+        });
+        let messages = body["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 1);
+        let blocks = messages[0]["content"].as_array().expect("content blocks");
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0]["text"], "first");
+        assert_eq!(blocks[1]["text"], "and this one?");
+        assert_eq!(blocks[2]["type"], "image");
     }
 }

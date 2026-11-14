@@ -1,6 +1,7 @@
 //! Provider-neutral messages, capabilities, and deterministic scripted responses.
 
 pub mod anthropic;
+pub mod tool_markup;
 
 use std::collections::VecDeque;
 
@@ -58,10 +59,71 @@ pub enum StopReason {
     ModelContextWindowExceeded,
 }
 
+/// One file attached to a user turn. Images and PDFs are sent as base64
+/// payloads; text files are inlined as text blocks by the provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentKind {
+    Image,
+    Text,
+    Document,
+}
+
+/// A user-provided attachment. `data` holds base64 for images and documents,
+/// and raw UTF-8 text for text attachments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub name: String,
+    pub media_type: String,
+    pub kind: AttachmentKind,
+    pub data: String,
+}
+
+/// Role of one conversation message sent as context before the current
+/// prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatRole {
+    User,
+    Assistant,
+}
+
+impl ChatRole {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+        }
+    }
+}
+
+/// One earlier message in a multi-turn conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: ChatRole,
+    pub content: String,
+    /// Files the user attached to this message, shown to the model again so it
+    /// can refer back to them. Assistant messages have none.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderRequest {
     pub model: String,
     pub prompt: String,
+    /// Files attached to the current prompt.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    /// Instructions that apply to the whole conversation (mode, workspace
+    /// context, project memory, compaction summary).
+    #[serde(default)]
+    pub system: Option<String>,
+    /// Earlier conversation messages, oldest first. The current `prompt` is
+    /// appended by the provider as the last user message.
+    #[serde(default)]
+    pub history: Vec<ChatMessage>,
 }
 
 #[derive(Debug, Error)]
@@ -164,6 +226,7 @@ mod tests {
                 ProviderRequest {
                     model: "mock".to_owned(),
                     prompt: "hi".to_owned(),
+                    ..Default::default()
                 },
                 tx,
                 CancellationToken::new(),
