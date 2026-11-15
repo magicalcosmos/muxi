@@ -607,3 +607,8 @@ body.scm-window #scm-expand,body.scm-window #scm-close{display:none}
 .scm-diff-empty{padding:24px 18px;color:#8b8da1;font-size:12px;line-height:1.7}
 .scm-diff-empty code{font-family:ui-monospace,SFMono-Regular,Consolas,'Liberation Mono',monospace;color:#c9cad8}
 @media(max-width:850px){.scm-panel{top:74px;right:8px;bottom:64px;width:calc(100vw - 16px);max-width:440px}}
+
+/* Sidebar collapse: the toggle in the topbar hides the sidebar and its resizer. */
+.topbar-left{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
+.topbar-left .breadcrumbs{min-width:0}
+body.sidebar-hidden .sidebar,body.sidebar-hidden .sidebar-resizer{display:none}

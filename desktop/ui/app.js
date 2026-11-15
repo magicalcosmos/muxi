@@ -47,6 +47,7 @@
       resizePanelsHint: 'Drag to resize; arrow keys adjust; double-click resets',
       resizeSidebar: 'Resize sidebar',
       resizeSidebarHint: 'Drag to resize the sidebar; arrow keys adjust; double-click resets',
+      hideSidebar: 'Hide sidebar (Ctrl B)', showSidebar: 'Show sidebar (Ctrl B)',
       resizeCommitPanel: 'Resize commit panel',
       resizeCommitPanelHint: 'Drag to resize the commit list against the diff; double-click resets',
       collapseEditor: 'Collapse editor', showEditor: 'Show editor',
@@ -253,6 +254,7 @@
       resizePanelsHint: '拖拽调整宽度；方向键微调；双击重置',
       resizeSidebar: '调整侧边栏宽度',
       resizeSidebarHint: '拖拽调整侧边栏宽度；方向键微调；双击重置',
+      hideSidebar: '隐藏侧边栏 (Ctrl B)', showSidebar: '显示侧边栏 (Ctrl B)',
       resizeCommitPanel: '调整提交面板宽度',
       resizeCommitPanelHint: '拖拽调整提交列表与差异视图的宽度；双击重置',
       collapseEditor: '折叠编辑器', showEditor: '显示编辑器',
@@ -1118,6 +1120,32 @@
   function persistSidebarWidth() {
     try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth)); } catch {}
   }
+  const SIDEBAR_HIDDEN_KEY = 'muxi.sidebarHidden';
+  let sidebarHidden = false;
+  function savedSidebarHidden() {
+    try { return localStorage.getItem(SIDEBAR_HIDDEN_KEY) === '1'; } catch { return false; }
+  }
+  function updateSidebarToggle() {
+    const button = $('sidebar-toggle');
+    if (!button) return;
+    const label = t(sidebarHidden ? 'showSidebar' : 'hideSidebar');
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-pressed', String(!sidebarHidden));
+    button.classList.toggle('active', !sidebarHidden);
+  }
+  function applySidebarHidden(hidden) {
+    sidebarHidden = Boolean(hidden);
+    document.body.classList.toggle('sidebar-hidden', sidebarHidden);
+    updateSidebarToggle();
+    if (!sidebarHidden) applySidebarWidth(sidebarWidth);
+  }
+  function toggleSidebar() {
+    if (!$('sidebar-toggle')) return;
+    applySidebarHidden(!sidebarHidden);
+    try { localStorage.setItem(SIDEBAR_HIDDEN_KEY, sidebarHidden ? '1' : '0'); } catch {}
+  }
+  $('sidebar-toggle')?.addEventListener('click', toggleSidebar);
   let sidebarResizeDrag = null;
   $('sidebar-resizer').addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
@@ -1298,6 +1326,7 @@
     if ($('settings-dialog').open) renderAvatarPicker();
     if ($('rewind-dialog').open) renderCheckpoints();
     updateComposerControlLabels();
+    updateSidebarToggle();
     if (scmUi.visible) renderScm();
   }
   // --- Terminal -------------------------------------------------------------
@@ -3868,6 +3897,11 @@
     if (event.target?.closest?.('#terminal-panel')) return;
     if (event.ctrlKey && event.key.toLowerCase() === 'p') { event.preventDefault(); if (!$('rewind-dialog').open) openSearch(); }
     if (event.ctrlKey && event.key.toLowerCase() === 's') { event.preventDefault(); saveFile(); }
+    if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'b') {
+      if (SCM_WINDOW || document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      toggleSidebar();
+    }
   });
   window.addEventListener('beforeunload', event => { if (dirty()) { event.preventDefault(); event.returnValue = ''; } });
   // --- Markdown rendering ---------------------------------------------------
@@ -6122,6 +6156,7 @@
   applyLanguage();
   applyComposerExpanded(savedComposerExpanded());
   applySidebarWidth(savedSidebarWidth());
+  applySidebarHidden(savedSidebarHidden());
   applyChatWidth(savedChatWidth());
   if (SCM_WINDOW) {
     // Standalone commit window: only the panel is visible, so it starts shown
