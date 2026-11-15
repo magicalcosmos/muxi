@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(dead_code)]
 mod ccswitch;
 #[path = "../../../crates/muxi/src/config.rs"]
@@ -5,6 +6,7 @@ mod config;
 mod memory;
 #[path = "../../../crates/muxi-tui/src/rewind.rs"]
 mod rewind;
+mod terminal;
 
 use calamine::{Data, Reader, open_workbook_auto};
 use muxi_provider::{
@@ -32,12 +34,13 @@ use tokio_util::sync::CancellationToken;
 struct AppState {
     inner: Mutex<Inner>,
     db: PathBuf,
+    terminals: Arc<terminal::TerminalManager>,
 }
 struct Inner {
     workspaces: Vec<WorkspaceGroup>,
     active: Option<usize>,
     busy: bool,
-    reads: HashMap<PathBuf, String>,
+    reads: HashMap<PathBuf, u64>,
     rewind: rewind::RewindLog,
     prompt: Option<String>,
     response: String,
@@ -152,6 +155,49 @@ struct GitInfo {
     repo: bool,
     branch: String,
     branches: Vec<String>,
+}
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct GitChange {
+    path: String,
+    status: String,
+    staged: bool,
+    untracked: bool,
+}
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct GitChanges {
+    repo: bool,
+    branch: String,
+    /// Tracking branch reported by `status -b` (`origin/dev`), empty when the
+    /// current branch has no upstream.
+    upstream: String,
+    files: Vec<GitChange>,
+    insertions: u64,
+    deletions: u64,
+}
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct GitCommitEntry {
+    hash: String,
+    short: String,
+    parents: Vec<String>,
+    author: String,
+    time: i64,
+    refs: Vec<String>,
+    subject: String,
+}
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct GitOverview {
+    repo: bool,
+    branch: String,
+    upstream: String,
+    files: Vec<GitChange>,
+    insertions: u64,
+    deletions: u64,
+    commits: Vec<GitCommitEntry>,
+}
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct GitDiff {
+    text: String,
+    binary: bool,
 }
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -686,17 +732,83 @@ fn open_external(path: &Path) -> Result<()> {
         Ok(())
     }
 }
+/// Builds a `git -C <root>` command that never flashes a console window.
+/// A GUI process spawning a console program otherwise has Windows allocate a
+/// fresh console host for it, which costs hundreds of milliseconds per call.
+fn git_at(root: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
 fn git_stdout(root: &Path, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .ok()?;
+    let output = git_at(root).args(args).output().ok()?;
     output
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+/// Returns `(prefix, toplevel)` when `root` is inside a work tree. One
+/// `rev-parse` invocation replaces three separate ones.
+fn git_repo_info(root: &Path) -> Option<(String, String)> {
+    let output = git_at(root)
+        .args([
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--show-prefix",
+            "--show-toplevel",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "true" {
+        return None;
+    }
+    Some((
+        lines.next().unwrap_or_default().trim().to_owned(),
+        lines.next().unwrap_or_default().trim().to_owned(),
+    ))
+}
+fn git_branch_at(root: &Path) -> String {
+    git_stdout(root, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .or_else(|| git_stdout(root, &["rev-parse", "--short", "HEAD"]))
+        .unwrap_or_default()
+}
+/// Parses the branch name out of the `##` header emitted by `git status -b`.
+/// The header looks like `main...origin/main [ahead 1]`, `main`, or
+/// `No commits yet on main`; a detached HEAD returns `None`.
+fn status_branch(header: &str) -> Option<String> {
+    if let Some(name) = header.strip_prefix("No commits yet on ") {
+        let name = name.trim();
+        return (!name.is_empty()).then(|| name.to_owned());
+    }
+    if header.starts_with("HEAD (no branch)") {
+        return None;
+    }
+    let name = header.split("...").next().unwrap_or(header);
+    let name = name.split(" [").next().unwrap_or(name).trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+/// Extracts the tracking branch from a `status -b` header, which looks like
+/// `dev...origin/dev [ahead 2]`. Returns an empty string when there is none.
+fn status_upstream(header: &str) -> String {
+    let Some((_, rest)) = header.split_once("...") else {
+        return String::new();
+    };
+    let name = rest.split(" [").next().unwrap_or(rest).trim();
+    if name.is_empty() || name.starts_with("gone") {
+        String::new()
+    } else {
+        name.to_owned()
+    }
 }
 fn git_info_at(root: &Path) -> GitInfo {
     let empty = GitInfo {
@@ -704,17 +816,12 @@ fn git_info_at(root: &Path) -> GitInfo {
         branch: String::new(),
         branches: Vec::new(),
     };
-    let Some(inside) = git_stdout(root, &["rev-parse", "--is-inside-work-tree"]) else {
-        return empty;
-    };
-    if inside != "true" {
+    if git_repo_info(root).is_none() {
         return empty;
     }
-    // `rev-parse --abbrev-ref HEAD` fails on a repository without commits, so
-    // read the HEAD ref directly and fall back to the detached commit id.
-    let branch = git_stdout(root, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .or_else(|| git_stdout(root, &["rev-parse", "--short", "HEAD"]))
-        .unwrap_or_default();
+    // `symbolic-ref` fails on a repository without commits, so fall back to
+    // the detached commit id.
+    let branch = git_branch_at(root);
     let branches = git_stdout(
         root,
         &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
@@ -732,6 +839,642 @@ fn git_info_at(root: &Path) -> GitInfo {
         branch,
         branches,
     }
+}
+/// Parses `git status --porcelain=v1 -z` output into repo-relative changes.
+/// A path with edits in both the index and the working tree yields two entries.
+fn parse_status_z(text: &str) -> Vec<GitChange> {
+    let mut files = Vec::new();
+    let mut tokens = text.split('\0');
+    while let Some(token) = tokens.next() {
+        if token.len() < 4 {
+            continue;
+        }
+        let bytes = token.as_bytes();
+        let staged = bytes[0] as char;
+        let worktree = bytes[1] as char;
+        let path = &token[3..];
+        if matches!(staged, 'R' | 'C') || matches!(worktree, 'R' | 'C') {
+            // Rename and copy records carry the original path as a second entry.
+            let _ = tokens.next();
+        }
+        let mut entry = |is_staged: bool, status: char, untracked: bool| {
+            files.push(GitChange {
+                path: path.to_owned(),
+                status: status.to_string(),
+                staged: is_staged,
+                untracked,
+            });
+        };
+        if worktree == '?' {
+            entry(false, 'U', true);
+        } else if staged == 'U' || worktree == 'U' {
+            // Unmerged entries are reported once, as an unstaged conflict.
+            entry(false, 'U', false);
+        } else {
+            if staged != ' ' {
+                entry(true, staged, false);
+            }
+            if worktree != ' ' {
+                entry(false, worktree, false);
+            }
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path).then(b.staged.cmp(&a.staged)));
+    files
+}
+/// Reads a small, non-binary file and reports it as newly added lines.
+fn untracked_lines(path: &Path) -> Option<u64> {
+    const MAX_UNTRACKED_FILE_BYTES: u64 = 512 * 1024;
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_UNTRACKED_FILE_BYTES {
+        return None;
+    }
+    let data = std::fs::read(path).ok()?;
+    if data.iter().take(8000).any(|byte| *byte == 0) {
+        return None;
+    }
+    if data.is_empty() {
+        return Some(0);
+    }
+    let newlines = data.iter().filter(|byte| **byte == b'\n').count() as u64;
+    Some(if data.last() == Some(&b'\n') {
+        newlines
+    } else {
+        newlines + 1
+    })
+}
+fn parse_numstat(text: &str) -> (u64, u64) {
+    let mut insertions = 0;
+    let mut deletions = 0;
+    for line in text.lines() {
+        let mut parts = line.split('\t');
+        if let (Some(added), Some(removed)) = (parts.next(), parts.next()) {
+            if let Ok(value) = added.parse::<u64>() {
+                insertions += value;
+            }
+            if let Ok(value) = removed.parse::<u64>() {
+                deletions += value;
+            }
+        }
+    }
+    (insertions, deletions)
+}
+fn git_numstat(root: &Path, args: &[&str]) -> Option<(u64, u64)> {
+    let output = git_at(root).args(args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| parse_numstat(&String::from_utf8_lossy(&output.stdout)))
+}
+fn empty_git_changes() -> GitChanges {
+    GitChanges {
+        repo: false,
+        branch: String::new(),
+        upstream: String::new(),
+        files: Vec::new(),
+        insertions: 0,
+        deletions: 0,
+    }
+}
+fn git_changes_at(root: &Path) -> GitChanges {
+    let Some((prefix, toplevel)) = git_repo_info(root) else {
+        return empty_git_changes();
+    };
+    git_changes_with_info(root, &prefix, &toplevel)
+}
+fn git_changes_with_info(root: &Path, prefix: &str, toplevel: &str) -> GitChanges {
+    // `status` and `--numstat` are independent; running them concurrently
+    // halves the wall clock on Windows, where every git process costs ~90ms.
+    let (status_output, tracked) = std::thread::scope(|scope| {
+        let status = scope.spawn(|| {
+            git_at(root)
+                .args([
+                    "status",
+                    "--porcelain=v1",
+                    "-b",
+                    "-z",
+                    "--untracked-files=all",
+                ])
+                .output()
+                .ok()
+        });
+        let numstat = scope.spawn(|| {
+            git_numstat(root, &["diff", "--numstat", "HEAD"]).or_else(|| {
+                let mut total = (0, 0);
+                for args in [
+                    ["diff", "--numstat"].as_slice(),
+                    ["diff", "--cached", "--numstat"].as_slice(),
+                ] {
+                    if let Some((add, del)) = git_numstat(root, args) {
+                        total.0 += add;
+                        total.1 += del;
+                    }
+                }
+                Some(total)
+            })
+        });
+        (
+            status.join().unwrap_or(None),
+            numstat.join().unwrap_or(None),
+        )
+    });
+    let text = match status_output {
+        Some(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+        _ => String::new(),
+    };
+    // `-b` prepends a single NUL-terminated `## branch...` header token.
+    let (branch, upstream, rest) = match text.split_once('\0') {
+        Some((header, rest)) if header.starts_with("## ") => {
+            let header = &header[3..];
+            (
+                status_branch(header).unwrap_or_default(),
+                status_upstream(header),
+                rest,
+            )
+        }
+        _ => (String::new(), String::new(), text.as_str()),
+    };
+    let branch = if branch.is_empty() {
+        git_branch_at(root)
+    } else {
+        branch
+    };
+    let repo_files = parse_status_z(rest);
+    let files = repo_files
+        .iter()
+        .map(|change| GitChange {
+            path: change
+                .path
+                .strip_prefix(prefix)
+                .unwrap_or(&change.path)
+                .to_owned(),
+            status: change.status.clone(),
+            staged: change.staged,
+            untracked: change.untracked,
+        })
+        .collect();
+    // Untracked files have no diff entry, so count their lines directly, like
+    // GitLens does.
+    let (mut insertions, deletions) = tracked.unwrap_or((0, 0));
+    if !toplevel.is_empty() {
+        let repo_root = Path::new(toplevel);
+        let mut scanned = 0usize;
+        for change in repo_files.iter().filter(|change| change.status == "U") {
+            if scanned >= 200 {
+                break;
+            }
+            scanned += 1;
+            if let Some(lines) = untracked_lines(&repo_root.join(&change.path)) {
+                insertions += lines;
+            }
+        }
+    }
+    GitChanges {
+        repo: true,
+        branch,
+        upstream,
+        files,
+        insertions,
+        deletions,
+    }
+}
+/// Commits requested per graph refresh. VS Code paginates its graph; a fixed
+/// window keeps the refresh cost predictable.
+const GRAPH_LIMIT: usize = 200;
+/// Loads the commit list drawn by the graph. `all` mirrors VS Code's "All
+/// branches" range; by default it follows the checked-out branch plus its
+/// upstream, like VS Code's "Auto" mode, so unrelated refs such as
+/// `origin/main` side branches do not show up.
+fn git_log_at(root: &Path, all: bool) -> Vec<GitCommitEntry> {
+    let limit = GRAPH_LIMIT.to_string();
+    let mut args = vec![
+        "log",
+        "--topo-order",
+        "--decorate=short",
+        "--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1e",
+        "-n",
+        limit.as_str(),
+    ];
+    let text = if all {
+        args.push("--all");
+        git_stdout(root, &args)
+    } else {
+        args.push("HEAD");
+        // Adding the upstream brings incoming commits into view. A branch
+        // without one makes `@{upstream}` an invalid revision, so fall back
+        // to HEAD alone.
+        args.push("@{upstream}");
+        git_stdout(root, &args).or_else(|| {
+            let mut fallback = args.clone();
+            fallback.pop();
+            git_stdout(root, &fallback)
+        })
+    };
+    let Some(text) = text else {
+        return Vec::new();
+    };
+    text.split('\x1e')
+        .filter_map(|record| {
+            let record = record.trim_start_matches(['\n', '\r']);
+            if record.is_empty() {
+                return None;
+            }
+            let mut fields = record.split('\x1f');
+            let hash = fields.next()?.to_owned();
+            let short = fields.next()?.to_owned();
+            let parents = fields
+                .next()?
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            let author = fields.next()?.to_owned();
+            let time = fields.next()?.parse::<i64>().ok()?;
+            let refs = fields
+                .next()?
+                .split(", ")
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect();
+            let subject = fields.next().unwrap_or_default().to_owned();
+            Some(GitCommitEntry {
+                hash,
+                short,
+                parents,
+                author,
+                time,
+                refs,
+                subject,
+            })
+        })
+        .collect()
+}
+fn git_overview_at(root: &Path, all: bool) -> GitOverview {
+    let Some((prefix, toplevel)) = git_repo_info(root) else {
+        return GitOverview {
+            repo: false,
+            branch: String::new(),
+            upstream: String::new(),
+            files: Vec::new(),
+            insertions: 0,
+            deletions: 0,
+            commits: Vec::new(),
+        };
+    };
+    // The commit log is independent of the working-tree status; overlap them.
+    let (changes, commits) = std::thread::scope(|scope| {
+        let changes = scope.spawn(|| git_changes_with_info(root, &prefix, &toplevel));
+        let commits = scope.spawn(|| git_log_at(root, all));
+        (
+            changes.join().unwrap_or_else(|_| empty_git_changes()),
+            commits.join().unwrap_or_default(),
+        )
+    });
+    GitOverview {
+        repo: changes.repo,
+        branch: changes.branch,
+        upstream: changes.upstream,
+        files: changes.files,
+        insertions: changes.insertions,
+        deletions: changes.deletions,
+        commits,
+    }
+}
+/// Normalizes a repo-relative path and rejects anything that could escape it.
+fn clean_git_path(path: &str) -> Result<PathBuf> {
+    let relative = Path::new(path);
+    if path.trim().is_empty() || path.contains('\0') || relative.is_absolute() {
+        return Err("Invalid file path".into());
+    }
+    let mut clean = PathBuf::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(part) => clean.push(part),
+            std::path::Component::CurDir => {}
+            _ => return Err("Invalid file path".into()),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err("Invalid file path".into());
+    }
+    Ok(clean)
+}
+fn git_path_command(root: &Path, args: &[&str], path: &Path) -> Result<()> {
+    let output = git_at(root)
+        .args(args)
+        .arg("--")
+        .arg(path)
+        .output()
+        .map_err(err)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let message = stderr.trim();
+    Err(if message.is_empty() {
+        "Git command failed".to_owned()
+    } else {
+        message.chars().take(2000).collect()
+    })
+}
+fn git_stage_at(root: &Path, path: &str) -> Result<()> {
+    let relative = clean_git_path(path)?;
+    git_path_command(root, &["add"], &relative)
+}
+fn git_unstage_at(root: &Path, path: &str) -> Result<()> {
+    let relative = clean_git_path(path)?;
+    if git_path_command(root, &["restore", "--staged"], &relative).is_ok() {
+        return Ok(());
+    }
+    // `restore --staged` needs a HEAD commit; fall back for a fresh repository.
+    git_path_command(
+        root,
+        &["rm", "--cached", "-r", "-q", "-f", "--ignore-unmatch"],
+        &relative,
+    )
+}
+/// Sends a newly added file back to the untracked list: the index entry is
+/// dropped while the working copy stays on disk, so the file shows up under
+/// "Unversioned Files" again. Files that already exist in HEAD are refused,
+/// because dropping their index entry would stage a deletion instead of
+/// producing an untracked file.
+fn git_rollback_at(root: &Path, path: &str) -> Result<()> {
+    let relative = clean_git_path(path)?;
+    let relative_text = relative.to_string_lossy();
+    let in_head = git_stdout(
+        root,
+        &["ls-tree", "-r", "--name-only", "HEAD", "--", &relative_text],
+    )
+    .is_some_and(|names| !names.is_empty());
+    if in_head {
+        return Err("Only newly added files can be rolled back".into());
+    }
+    git_path_command(root, &["rm", "--cached", "-q", "--ignore-unmatch"], &relative)
+}
+fn git_discard_at(root: &Path, path: &str, untracked: bool, staged: bool) -> Result<()> {
+    let relative = clean_git_path(path)?;
+    if untracked {
+        // Only delete files Git does not track, even if the caller says otherwise.
+        let tracked = git_at(root)
+            .args(["ls-files", "--error-unmatch"])
+            .arg("--")
+            .arg(&relative)
+            .output()
+            .map_err(err)?;
+        if tracked.status.success() {
+            return Err("File is tracked".into());
+        }
+        let full = root.join(&relative);
+        let metadata = std::fs::symlink_metadata(&full).map_err(err)?;
+        if metadata.is_dir() {
+            return std::fs::remove_dir_all(&full).map_err(err);
+        }
+        return std::fs::remove_file(&full).map_err(err);
+    }
+    if staged {
+        git_path_command(root, &["restore", "--staged", "--worktree"], &relative)
+    } else {
+        git_path_command(root, &["restore", "--worktree"], &relative)
+    }
+}
+fn git_command(root: &Path, args: &[&str]) -> Result<()> {
+    let output = git_at(root).args(args).output().map_err(err)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let message = stderr.trim();
+    Err(if message.is_empty() {
+        "Git command failed".to_owned()
+    } else {
+        message.chars().take(2000).collect()
+    })
+}
+fn git_stage_all_at(root: &Path) -> Result<()> {
+    git_command(root, &["add", "--", "."])
+}
+fn git_unstage_all_at(root: &Path) -> Result<()> {
+    if git_command(root, &["restore", "--staged", "--", "."]).is_ok() {
+        return Ok(());
+    }
+    git_command(
+        root,
+        &[
+            "rm",
+            "--cached",
+            "-r",
+            "-q",
+            "-f",
+            "--ignore-unmatch",
+            "--",
+            ".",
+        ],
+    )
+}
+fn git_discard_all_at(root: &Path) -> Result<()> {
+    // Restore tracked files from the index, then delete untracked files; the
+    // pathspec keeps both limited to the project folder.
+    git_command(root, &["restore", "--worktree", "--", "."])?;
+    git_command(root, &["clean", "-fd", "--", "."])
+}
+fn git_stash_at(root: &Path) -> Result<()> {
+    git_command(
+        root,
+        &[
+            "stash",
+            "push",
+            "--include-untracked",
+            "-m",
+            "muxi: stash",
+            "--",
+            ".",
+        ],
+    )
+}
+fn git_diff_command(
+    root: &Path,
+    relative: &Path,
+    extra: &[&str],
+    context: Option<u32>,
+) -> Result<String> {
+    let mut command = git_at(root);
+    command.args(["diff", "--no-color", "--no-ext-diff"]);
+    if let Some(lines) = context {
+        command.arg(format!("-U{lines}"));
+    }
+    let output = command
+        .args(extra)
+        .arg("--")
+        .arg(relative)
+        .output()
+        .map_err(err)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr.trim();
+        return Err(if message.is_empty() {
+            "Git command failed".to_owned()
+        } else {
+            message.chars().take(2000).collect()
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn finish_git_diff(mut text: String) -> GitDiff {
+    let binary = text.contains("Binary files ") || text.contains("GIT binary patch");
+    if text.chars().count() > 2_000_000 {
+        text = text.chars().take(2_000_000).collect();
+    }
+    GitDiff { text, binary }
+}
+
+/// Presents an untracked file as a new-file diff; returns `None` when the file
+/// is tracked or cannot be read.
+fn untracked_git_diff(root: &Path, relative: &Path) -> Result<Option<GitDiff>> {
+    let tracked = git_at(root)
+        .args(["ls-files", "--error-unmatch"])
+        .arg("--")
+        .arg(relative)
+        .output()
+        .map_err(err)?;
+    if tracked.status.success() {
+        return Ok(None);
+    }
+    let full = root.join(relative);
+    let Ok(data) = std::fs::read(&full) else {
+        return Ok(None);
+    };
+    if data.iter().take(8000).any(|byte| *byte == 0) {
+        return Ok(Some(GitDiff {
+            text: String::new(),
+            binary: true,
+        }));
+    }
+    let content = String::from_utf8_lossy(&data);
+    let lines: Vec<&str> = content.lines().collect();
+    let name = relative.to_string_lossy().replace('\\', "/");
+    let mut diff = format!(
+        "diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for line in &lines {
+        diff.push('+');
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    if !content.is_empty() && !content.ends_with('\n') {
+        diff.push_str("\\ No newline at end of file\n");
+    }
+    Ok(Some(finish_git_diff(diff)))
+}
+
+fn git_diff_at(root: &Path, path: &str, staged: bool) -> Result<GitDiff> {
+    let relative = clean_git_path(path)?;
+    let text = git_diff_command(
+        root,
+        &relative,
+        if staged { &["--cached"] } else { &[] },
+        None,
+    )?;
+    if text.is_empty() && !staged {
+        if let Some(diff) = untracked_git_diff(root, &relative)? {
+            return Ok(diff);
+        }
+    }
+    Ok(finish_git_diff(text))
+}
+
+/// Full-context diff used by the side-by-side commit viewer. `base` is either
+/// `head` (working tree versus HEAD, staged and unstaged changes together) or
+/// `index` (index versus HEAD).
+fn git_diff_full_at(root: &Path, path: &str, base: &str) -> Result<GitDiff> {
+    let relative = clean_git_path(path)?;
+    let extra: &[&str] = if base == "index" { &["--cached"] } else { &["HEAD"] };
+    let text = git_diff_command(root, &relative, extra, Some(1_000_000))?;
+    if text.is_empty() && base != "index" {
+        if let Some(diff) = untracked_git_diff(root, &relative)? {
+            return Ok(diff);
+        }
+    }
+    Ok(finish_git_diff(text))
+}
+
+/// Splits text into lines and reports whether it ended with a newline. The
+/// returned slices keep their `\r` for CRLF files so re-joining with `\n`
+/// reproduces the original encoding.
+fn split_file_lines(text: &str) -> (Vec<&str>, bool) {
+    if text.is_empty() {
+        return (Vec::new(), false);
+    }
+    let trailing_newline = text.ends_with('\n');
+    let body = if trailing_newline {
+        &text[..text.len() - 1]
+    } else {
+        text
+    };
+    (body.split('\n').collect(), trailing_newline)
+}
+
+/// Reverts a single change block shown by the side-by-side commit viewer by
+/// replacing the working-tree lines with their HEAD counterparts. `old_start`
+/// is 1-based and only meaningful when `old_count > 0`; `new_start` is the
+/// 0-based index of the block in the working file.
+fn git_revert_block_at(
+    root: &Path,
+    path: &str,
+    old_start: u32,
+    old_count: u32,
+    new_start: u32,
+    new_count: u32,
+) -> Result<()> {
+    let relative = clean_git_path(path)?;
+    let target = root.join(&relative);
+    let metadata = std::fs::metadata(&target).map_err(err)?;
+    if !metadata.is_file() {
+        return Err("Only regular files can be reverted".to_owned());
+    }
+    if metadata.len() > 10 * 1024 * 1024 {
+        return Err("File is too large to revert".to_owned());
+    }
+    let working = std::fs::read_to_string(&target).map_err(err)?;
+    let spec = format!("HEAD:{}", relative.to_string_lossy().replace('\\', "/"));
+    let head_output = git_at(root)
+        .args(["show", &spec])
+        .output()
+        .map_err(err)?;
+    let head = if head_output.status.success() {
+        String::from_utf8_lossy(&head_output.stdout).into_owned()
+    } else {
+        // No HEAD revision yet (initial commit) or the file is untracked;
+        // reverting an addition then simply removes the added lines.
+        String::new()
+    };
+    let (working_lines, trailing_newline) = split_file_lines(&working);
+    let (head_lines, _) = split_file_lines(&head);
+    let old_start = old_start as usize;
+    let old_count = old_count as usize;
+    let new_start = new_start as usize;
+    let new_count = new_count as usize;
+    if new_start + new_count > working_lines.len() {
+        return Err("The change is no longer present".to_owned());
+    }
+    if old_count > 0 && (old_start == 0 || old_start - 1 + old_count > head_lines.len()) {
+        return Err("The change no longer matches HEAD".to_owned());
+    }
+    let mut lines = Vec::with_capacity(working_lines.len() + old_count);
+    lines.extend_from_slice(&working_lines[..new_start]);
+    if old_count > 0 {
+        let first = old_start - 1;
+        lines.extend_from_slice(&head_lines[first..first + old_count]);
+    }
+    lines.extend_from_slice(&working_lines[new_start + new_count..]);
+    let mut updated = lines.join("\n");
+    if trailing_newline && !updated.is_empty() {
+        updated.push('\n');
+    }
+    std::fs::write(&target, updated).map_err(err)?;
+    Ok(())
 }
 fn agent_route_views(routes: &[AgentRoute]) -> Vec<AgentRouteView> {
     routes
@@ -869,7 +1612,7 @@ fn provider(
         }
     }
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap> {
     let inner = state.inner.lock().map_err(err)?;
     let workspaces = inner
@@ -1231,6 +1974,40 @@ fn open_path(state: State<'_, AppState>, path: String) -> Result<()> {
     open_external(&path)
 }
 #[tauri::command]
+fn terminal_open(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    kind: String,
+    cols: Option<u16>,
+    rows: Option<u16>,
+) -> Result<terminal::TerminalOpened> {
+    let cwd = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    state.terminals.open(
+        &app,
+        &cwd,
+        &kind,
+        rows.unwrap_or(24).clamp(2, 300),
+        cols.unwrap_or(80).clamp(2, 500),
+    )
+}
+#[tauri::command]
+fn terminal_write(state: State<'_, AppState>, id: String, data: String) -> Result<()> {
+    state.terminals.write(&id, &data)
+}
+#[tauri::command]
+fn terminal_resize(state: State<'_, AppState>, id: String, rows: u16, cols: u16) -> Result<()> {
+    state
+        .terminals
+        .resize(&id, rows.clamp(2, 300), cols.clamp(2, 500))
+}
+#[tauri::command]
+fn terminal_close(state: State<'_, AppState>, id: String) -> Result<()> {
+    state.terminals.close(&id)
+}
+#[tauri::command(async)]
 fn git_info(state: State<'_, AppState>) -> Result<GitInfo> {
     let root = {
         let inner = state.inner.lock().map_err(err)?;
@@ -1238,7 +2015,239 @@ fn git_info(state: State<'_, AppState>) -> Result<GitInfo> {
     };
     Ok(git_info_at(&root))
 }
+#[tauri::command(async)]
+fn git_changes(state: State<'_, AppState>) -> Result<GitChanges> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        match root(&inner) {
+            Ok(path) => path.to_path_buf(),
+            Err(_) => return Ok(empty_git_changes()),
+        }
+    };
+    Ok(git_changes_at(&root))
+}
+#[tauri::command(async)]
+fn git_overview(state: State<'_, AppState>, mode: Option<String>) -> Result<GitOverview> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        match root(&inner) {
+            Ok(path) => path.to_path_buf(),
+            Err(_) => {
+                return Ok(GitOverview {
+                    repo: false,
+                    branch: String::new(),
+                    upstream: String::new(),
+                    files: Vec::new(),
+                    insertions: 0,
+                    deletions: 0,
+                    commits: Vec::new(),
+                });
+            }
+        }
+    };
+    Ok(git_overview_at(
+        &root,
+        mode.as_deref() == Some("all"),
+    ))
+}
+
+/// Opens the commit view in its own window. It reuses the main frontend with a
+/// startup flag that hides the app shell, so the popup keeps every source-control
+/// feature without duplicating markup. Clicking the expand button again focuses
+/// the existing window instead of opening a duplicate. The command is async on
+/// purpose: building a webview from a sync command runs on the event-loop thread
+/// and deadlocks WebView2 window creation on Windows.
+#[tauri::command(async)]
+fn open_scm_window(app: tauri::AppHandle) -> Result<()> {
+    if let Some(window) = app.get_webview_window("scm") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(&app, "scm", tauri::WebviewUrl::App("index.html".into()))
+        .title("Muxi — Source Control")
+        .inner_size(1080.0, 760.0)
+        .min_inner_size(720.0, 480.0)
+        .center()
+        .initialization_script("window.__MUXI_SCM_WINDOW__ = true;")
+        .build()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+#[tauri::command(async)]
+fn git_commit(state: State<'_, AppState>, message: String, amend: bool) -> Result<()> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_commit_at(&root, &message, amend)
+}
+#[tauri::command(async)]
+fn git_stage(state: State<'_, AppState>, path: String) -> Result<()> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_stage_at(&root, &path)
+}
+#[tauri::command(async)]
+fn git_unstage(state: State<'_, AppState>, path: String) -> Result<()> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_unstage_at(&root, &path)
+}
+#[tauri::command(async)]
+fn git_rollback(state: State<'_, AppState>, path: String) -> Result<()> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_rollback_at(&root, &path)
+}
+#[tauri::command(async)]
+fn git_discard(
+    state: State<'_, AppState>,
+    path: String,
+    untracked: bool,
+    staged: bool,
+) -> Result<()> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_discard_at(&root, &path, untracked, staged)
+}
+#[tauri::command(async)]
+fn git_stage_all(state: State<'_, AppState>) -> Result<()> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_stage_all_at(&root)
+}
+#[tauri::command(async)]
+fn git_unstage_all(state: State<'_, AppState>) -> Result<()> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_unstage_all_at(&root)
+}
+#[tauri::command(async)]
+fn git_discard_all(state: State<'_, AppState>) -> Result<()> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_discard_all_at(&root)
+}
+#[tauri::command(async)]
+fn git_stash(state: State<'_, AppState>) -> Result<()> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_stash_at(&root)
+}
+#[tauri::command(async)]
+fn git_diff(state: State<'_, AppState>, path: String, staged: bool) -> Result<GitDiff> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_diff_at(&root, &path, staged)
+}
+#[tauri::command(async)]
+fn git_diff_full(state: State<'_, AppState>, path: String, base: String) -> Result<GitDiff> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_diff_full_at(&root, &path, &base)
+}
+#[tauri::command(async)]
+fn git_revert_block(
+    state: State<'_, AppState>,
+    path: String,
+    old_start: u32,
+    old_count: u32,
+    new_start: u32,
+    new_count: u32,
+) -> Result<()> {
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    git_revert_block_at(&root, &path, old_start, old_count, new_start, new_count)
+}
 #[tauri::command]
+fn create_file(state: State<'_, AppState>, path: String) -> Result<()> {
+    let inner = state.inner.lock().map_err(err)?;
+    let workspace = root(&inner)?;
+    let relative = clean_git_path(&path)?;
+    let target = workspace.join(&relative);
+    if target.exists() {
+        return Err("File already exists".into());
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(err)?;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(err)?;
+    Ok(())
+}
+fn git_commit_at(root: &Path, message: &str, amend: bool) -> Result<()> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err("Commit message is required".into());
+    }
+    if message.chars().count() > 5000 {
+        return Err("Commit message is too long".into());
+    }
+    if !git_info_at(root).repo {
+        return Err("Not a Git repository".into());
+    }
+    let git_failure = |output: &std::process::Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr.trim();
+        if message.is_empty() {
+            "Git command failed".to_owned()
+        } else {
+            message.chars().take(2000).collect()
+        }
+    };
+    // An amend may only rewrite the message, so the staged-change check is
+    // skipped; a normal commit still needs something in the index.
+    if !amend {
+        let staged = git_at(root)
+            .args(["diff", "--cached", "--quiet"])
+            .output()
+            .map_err(err)?;
+        if staged.status.success() {
+            return Err("No staged changes to commit".into());
+        }
+        if staged.status.code() != Some(1) {
+            return Err(git_failure(&staged));
+        }
+    }
+    let mut command = git_at(root);
+    command.args(["commit", "-m", message]);
+    if amend {
+        command.arg("--amend");
+    }
+    let commit = command.output().map_err(err)?;
+    if !commit.status.success() {
+        return Err(git_failure(&commit));
+    }
+    Ok(())
+}
+#[tauri::command(async)]
 fn switch_git_branch(state: State<'_, AppState>, branch: String) -> Result<()> {
     let mut inner = state.inner.lock().map_err(err)?;
     if inner.busy {
@@ -1262,9 +2271,7 @@ fn switch_git_branch(state: State<'_, AppState>, branch: String) -> Result<()> {
     if info.branch == branch {
         return Ok(());
     }
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&root)
+    let output = git_at(&root)
         .arg("checkout")
         .arg(&branch)
         .arg("--")
@@ -1287,6 +2294,26 @@ fn switch_git_branch(state: State<'_, AppState>, branch: String) -> Result<()> {
     inner.response.clear();
     Ok(())
 }
+/// Directories that pollute the file tree and can contain tens of thousands
+/// of files. The git-backed listing already honors `.gitignore`; this list is
+/// the fallback for projects that are not repositories.
+const WORKSPACE_SKIPPED_DIRS: [&str; 15] = [
+    ".git",
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+    "out",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    "coverage",
+    ".gradle",
+    ".idea",
+];
 fn walk(root: &Path, dir: &Path, depth: usize, files: &mut Vec<String>) -> std::io::Result<()> {
     if depth > 32 {
         return Ok(());
@@ -1298,7 +2325,11 @@ fn walk(root: &Path, dir: &Path, depth: usize, files: &mut Vec<String>) -> std::
             continue;
         }
         if ty.is_dir() {
-            if entry.file_name() != ".git" && entry.file_name() != "target" {
+            if entry
+                .file_name()
+                .to_str()
+                .is_none_or(|name| !WORKSPACE_SKIPPED_DIRS.contains(&name))
+            {
                 walk(root, &entry.path(), depth + 1, files)?;
             }
         } else if ty.is_file() {
@@ -1314,36 +2345,77 @@ fn walk(root: &Path, dir: &Path, depth: usize, files: &mut Vec<String>) -> std::
     }
     Ok(())
 }
-#[tauri::command]
+/// Lists tracked plus untracked-but-not-ignored files in one git process.
+/// This is dramatically faster than walking the directory tree and keeps
+/// generated output such as `node_modules` out of the tree.
+fn git_list_files(root: &Path) -> Option<Vec<String>> {
+    let output = git_at(root)
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+#[tauri::command(async)]
 fn list_files(state: State<'_, AppState>) -> Result<Vec<String>> {
-    let inner = state.inner.lock().map_err(err)?;
-    let root = root(&inner)?;
+    let root = {
+        let inner = state.inner.lock().map_err(err)?;
+        root(&inner)?.to_path_buf()
+    };
+    if let Some(files) = git_list_files(&root) {
+        return Ok(files);
+    }
     let mut files = Vec::new();
-    walk(root, root, 0, &mut files).map_err(err)?;
+    walk(&root, &root, 0, &mut files).map_err(err)?;
     files.sort();
     Ok(files)
 }
-#[tauri::command]
+/// Fast non-cryptographic fingerprint of a file's contents. Storing this
+/// instead of a full copy keeps the read cache from mirroring every opened
+/// file in memory.
+fn content_hash(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+#[tauri::command(async)]
 fn read_file(state: State<'_, AppState>, path: String) -> Result<String> {
     let mut inner = state.inner.lock().map_err(err)?;
     let p = resolve(root(&inner)?, &path)?;
     let data = std::fs::read_to_string(&p).map_err(err)?;
-    inner.reads.insert(p, data.clone());
+    inner.reads.insert(p, content_hash(&data));
     Ok(data)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn save_file(state: State<'_, AppState>, path: String, content: String) -> Result<()> {
     let mut inner = state.inner.lock().map_err(err)?;
     let p = resolve(root(&inner)?, &path)?;
     let before = std::fs::read_to_string(&p).map_err(err)?;
-    if inner.reads.get(&p) != Some(&before) {
+    if inner.reads.get(&p).copied() != Some(content_hash(&before)) {
         return Err("File changed on disk or has not been read; reload before saving".into());
     }
     std::fs::write(&p, &content).map_err(err)?;
     let workspace = root(&inner)?.to_path_buf();
     inner.rewind.record_write(&p, &before, &content);
     save_rewind(&state.db, &workspace, &inner.rewind);
-    inner.reads.insert(p, content);
+    inner.reads.insert(p, content_hash(&content));
     Ok(())
 }
 
@@ -2003,7 +3075,7 @@ fn database_preview(path: &Path, table: Option<&str>) -> Result<DatabasePreview>
     Ok(DatabasePreview { size, tables, table })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_image(state: State<'_, AppState>, path: String) -> Result<ImagePreview> {
     let target = {
         let inner = state.inner.lock().map_err(err)?;
@@ -2012,7 +3084,7 @@ fn read_image(state: State<'_, AppState>, path: String) -> Result<ImagePreview> 
     image_preview(&target)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_database(
     state: State<'_, AppState>,
     path: String,
@@ -2025,7 +3097,7 @@ fn read_database(
     database_preview(&target, table.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_spreadsheet(
     state: State<'_, AppState>,
     path: String,
@@ -2038,7 +3110,7 @@ fn read_spreadsheet(
     spreadsheet_preview(&target, sheet.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_document(state: State<'_, AppState>, path: String) -> Result<DocumentPreview> {
     let target = {
         let inner = state.inner.lock().map_err(err)?;
@@ -2047,7 +3119,7 @@ fn read_document(state: State<'_, AppState>, path: String) -> Result<DocumentPre
     document_preview(&target)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn rewind_list(state: State<'_, AppState>) -> Result<Vec<RewindItem>> {
     let inner = state.inner.lock().map_err(err)?;
     let roots: Vec<PathBuf> = active_group(&inner)?
@@ -2068,7 +3140,7 @@ fn rewind_list(state: State<'_, AppState>) -> Result<Vec<RewindItem>> {
         })
         .collect())
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn rewind_apply(
     state: State<'_, AppState>,
     index: usize,
@@ -2114,7 +3186,7 @@ fn rewind_apply(
         }
         for (p, content) in targets {
             std::fs::write(&p, &content).map_err(err)?;
-            inner.reads.insert(p, content);
+            inner.reads.insert(p, content_hash(&content));
         }
     }
     if conversation {
@@ -2709,6 +3781,7 @@ fn main() {
                 response: String::new(),
             }),
             db,
+            terminals: Arc::new(terminal::TerminalManager::default()),
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
@@ -2725,7 +3798,27 @@ fn main() {
             absolute_path,
             reveal_path,
             open_path,
+            terminal_open,
+            terminal_write,
+            terminal_resize,
+            terminal_close,
             git_info,
+            git_changes,
+            git_overview,
+            open_scm_window,
+            git_commit,
+            git_stage,
+            git_unstage,
+            git_rollback,
+            git_discard,
+            git_stage_all,
+            git_unstage_all,
+            git_discard_all,
+            git_stash,
+            git_diff,
+            git_diff_full,
+            git_revert_block,
+            create_file,
             switch_git_branch,
             list_files,
             read_file,
@@ -2971,6 +4064,428 @@ mod tests {
         assert!(info.repo);
         assert_eq!(info.branch, "topic");
         assert!(info.branches.iter().any(|branch| branch == "topic"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn status_header_yields_the_branch_name() {
+        assert_eq!(status_branch("main").as_deref(), Some("main"));
+        assert_eq!(
+            status_branch("todo-monitor...origin/todo-monitor").as_deref(),
+            Some("todo-monitor")
+        );
+        assert_eq!(
+            status_branch("main...origin/main [ahead 2, behind 1]").as_deref(),
+            Some("main")
+        );
+        assert_eq!(status_branch("main [ahead 3]").as_deref(), Some("main"));
+        assert_eq!(
+            status_branch("No commits yet on trunk").as_deref(),
+            Some("trunk")
+        );
+        assert_eq!(status_branch("HEAD (no branch)"), None);
+        assert_eq!(status_branch(""), None);
+    }
+
+    #[test]
+    fn status_parser_marks_untracked_and_renames() {
+        let parsed = parse_status_z(
+            " M src/main.rs\0?? notes.txt\0R  src/new.rs\0src/old.rs\0MM both.txt\0",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                GitChange {
+                    path: "both.txt".into(),
+                    status: "M".into(),
+                    staged: true,
+                    untracked: false
+                },
+                GitChange {
+                    path: "both.txt".into(),
+                    status: "M".into(),
+                    staged: false,
+                    untracked: false
+                },
+                GitChange {
+                    path: "notes.txt".into(),
+                    status: "U".into(),
+                    staged: false,
+                    untracked: true
+                },
+                GitChange {
+                    path: "src/main.rs".into(),
+                    status: "M".into(),
+                    staged: false,
+                    untracked: false
+                },
+                GitChange {
+                    path: "src/new.rs".into(),
+                    status: "R".into(),
+                    staged: true,
+                    untracked: false
+                },
+            ]
+        );
+        assert_eq!(parse_numstat("3\t1\tsrc/a.rs\n-\t-\tlogo.png\n"), (3, 1));
+    }
+
+    #[test]
+    fn git_changes_and_commit_track_the_working_tree() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("muxi-git-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("dir");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&base)
+                .args(args)
+                .output()
+                .expect("git command")
+        };
+        git(&["init", "-q"]);
+        std::fs::write(base.join("tracked.txt"), "one\ntwo\n").expect("tracked");
+        git(&["add", "."]);
+        assert!(
+            git(&[
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .status
+            .success()
+        );
+        std::fs::write(base.join("tracked.txt"), "one\nthree\nfour\n").expect("edit");
+        std::fs::write(base.join("untracked.txt"), "a\nb\nc\n").expect("untracked");
+
+        let changes = git_changes_at(&base);
+        assert!(changes.repo);
+        assert_eq!(changes.files.len(), 2);
+        assert_eq!(changes.insertions, 5);
+        assert_eq!(changes.deletions, 1);
+        assert!(changes.files.iter().any(|file| {
+            file.path == "untracked.txt" && file.status == "U" && file.untracked && !file.staged
+        }));
+        assert!(changes.files.iter().any(|file| file.path == "tracked.txt"
+            && file.status == "M"
+            && !file.staged
+            && !file.untracked));
+
+        assert!(
+            git_commit_at(&base, "snapshot", false).is_err(),
+            "nothing is staged yet"
+        );
+        git_stage_at(&base, "tracked.txt").expect("stage tracked");
+        git_stage_at(&base, "untracked.txt").expect("stage untracked");
+        let staged = git_changes_at(&base);
+        assert_eq!(staged.files.len(), 2);
+        assert!(staged.files.iter().all(|file| file.staged));
+        git_unstage_at(&base, "untracked.txt").expect("unstage untracked");
+        assert!(git_changes_at(&base)
+            .files
+            .iter()
+            .any(|file| file.path == "untracked.txt" && !file.staged));
+        git_stage_at(&base, "untracked.txt").expect("stage untracked again");
+
+        git_commit_at(&base, "snapshot", false).expect("commit staged changes");
+        let clean = git_changes_at(&base);
+        assert!(clean.files.is_empty());
+        assert_eq!(clean.insertions, 0);
+        assert_eq!(clean.deletions, 0);
+        let log = git_log_at(&base, false);
+        assert_eq!(log.first().map(|entry| entry.subject.as_str()), Some("snapshot"));
+        // Amending rewrites the message even without staged changes.
+        let before = git_log_at(&base, false).len();
+        git_commit_at(&base, "amended snapshot", true).expect("amend message");
+        let amended = git_log_at(&base, false);
+        assert_eq!(
+            amended.first().map(|entry| entry.subject.as_str()),
+            Some("amended snapshot")
+        );
+        assert_eq!(amended.len(), before, "amend must replace the commit");
+
+        // Discard restores tracked files and deletes untracked ones.
+        std::fs::write(base.join("tracked.txt"), "rewritten\n").expect("edit again");
+        git_discard_at(&base, "tracked.txt", false, false).expect("discard tracked");
+        assert_eq!(
+            std::fs::read_to_string(base.join("tracked.txt"))
+                .expect("read")
+                .replace("\r\n", "\n"),
+            "one\nthree\nfour\n"
+        );
+        std::fs::write(base.join("scratch.txt"), "temp\n").expect("scratch");
+        git_discard_at(&base, "scratch.txt", true, false).expect("discard untracked");
+        assert!(!base.join("scratch.txt").exists());
+        assert!(
+            git_discard_at(&base, "tracked.txt", true, false).is_err(),
+            "tracked files are never deleted as untracked"
+        );
+
+        // A staged edit is discarded back to HEAD as well.
+        std::fs::write(base.join("tracked.txt"), "staged edit\n").expect("edit again");
+        git_stage_at(&base, "tracked.txt").expect("stage edit");
+        git_discard_at(&base, "tracked.txt", false, true).expect("discard staged");
+        assert!(git_changes_at(&base).files.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn git_rollback_returns_new_files_to_untracked() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("muxi-git-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("dir");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&base)
+                .args(args)
+                .output()
+                .expect("git command")
+        };
+        git(&["init", "-q"]);
+        std::fs::write(base.join("tracked.txt"), "one\n").expect("tracked");
+        git(&["add", "."]);
+        assert!(
+            git(&[
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .status
+            .success()
+        );
+
+        // A staged new file is listed under changes until it is rolled back.
+        std::fs::write(base.join("added.txt"), "new\n").expect("added");
+        git(&["add", "added.txt"]);
+        let staged = git_changes_at(&base);
+        assert!(staged.files.iter().any(|file| file.path == "added.txt"
+            && file.staged
+            && !file.untracked
+            && file.status == "A"));
+
+        git_rollback_at(&base, "added.txt").expect("rollback new file");
+        let after = git_changes_at(&base);
+        assert!(
+            after
+                .files
+                .iter()
+                .any(|file| file.path == "added.txt" && file.untracked),
+            "rolled-back files become untracked"
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.join("added.txt"))
+                .expect("read")
+                .replace("\r\n", "\n"),
+            "new\n",
+            "rollback must keep the working copy"
+        );
+
+        // Files that exist in HEAD cannot become untracked without staging a
+        // deletion, so rollback refuses them.
+        std::fs::write(base.join("tracked.txt"), "two\n").expect("edit");
+        assert!(git_rollback_at(&base, "tracked.txt").is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn git_diff_and_bulk_actions_cover_the_working_tree() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("muxi-git-diff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("dir");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&base)
+                .args(args)
+                .output()
+                .expect("git command")
+        };
+        git(&["init", "-q"]);
+        std::fs::write(base.join("tracked.txt"), "one\ntwo\n").expect("tracked");
+        git(&["add", "."]);
+        assert!(
+            git(&[
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .status
+            .success()
+        );
+        std::fs::write(base.join("tracked.txt"), "one\nthree\n").expect("edit");
+        std::fs::write(base.join("untracked.txt"), "a\nb\n").expect("untracked");
+
+        let working = git_diff_at(&base, "tracked.txt", false).expect("working diff");
+        assert!(working.text.contains("-two"), "{}", working.text);
+        assert!(working.text.contains("+three"));
+        assert!(!working.binary);
+        let added = git_diff_at(&base, "untracked.txt", false).expect("untracked diff");
+        assert!(added.text.contains("new file mode"));
+        assert!(added.text.contains("+a"));
+        assert!(git_diff_at(&base, "untracked.txt", true)
+            .expect("staged diff")
+            .text
+            .is_empty());
+
+        // Full-context diffs keep the untouched file body for side-by-side view.
+        let long_text: String = format!(
+            "{}\n",
+            (1..=40)
+                .map(|line| format!("line-{line:02}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        std::fs::write(base.join("tracked.txt"), &long_text).expect("long file");
+        git_stage_at(&base, "tracked.txt").expect("stage long file");
+        git_commit_at(&base, "long file", false).expect("commit long file");
+        std::fs::write(
+            base.join("tracked.txt"),
+            long_text.replace("line-20\n", "line-20-changed\n"),
+        )
+        .expect("edit long file");
+        let full = git_diff_full_at(&base, "tracked.txt", "head").expect("full diff");
+        assert!(full.text.contains(" line-01"), "{}", full.text);
+        assert!(full.text.contains("-line-20\n"));
+        assert!(full.text.contains("+line-20-changed"));
+        assert!(
+            !git_diff_at(&base, "tracked.txt", false)
+                .expect("compact diff")
+                .text
+                .contains("line-01"),
+            "the default diff keeps only three context lines"
+        );
+        let full_untracked =
+            git_diff_full_at(&base, "untracked.txt", "head").expect("full untracked diff");
+        assert!(full_untracked.text.contains("new file mode"));
+        assert!(full_untracked.text.contains("+a"));
+
+        git_stage_all_at(&base).expect("stage all");
+        assert!(git_changes_at(&base).files.iter().all(|file| file.staged));
+        assert!(git_diff_at(&base, "tracked.txt", true)
+            .expect("cached diff")
+            .text
+            .contains("+line-20-changed"));
+        git_unstage_all_at(&base).expect("unstage all");
+        assert!(git_changes_at(&base).files.iter().all(|file| !file.staged));
+
+        git_discard_all_at(&base).expect("discard all");
+        assert!(git_changes_at(&base).files.is_empty());
+        assert!(!base.join("untracked.txt").exists());
+
+        std::fs::write(base.join("tracked.txt"), "one\nstash\n").expect("edit again");
+        std::fs::write(base.join("scratch.txt"), "temp\n").expect("scratch");
+        git_stash_at(&base).expect("stash");
+        assert!(git_changes_at(&base).files.is_empty());
+        assert!(!base.join("scratch.txt").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn git_revert_block_restores_a_single_change() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("muxi-git-revert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("dir");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&base)
+                .args(args)
+                .output()
+                .expect("git command")
+        };
+        git(&["init", "-q"]);
+        let file = base.join("tracked.txt");
+        let original = "a\nb\nc\nd\n";
+        std::fs::write(&file, original).expect("tracked");
+        git(&["add", "."]);
+        assert!(
+            git(&[
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .status
+            .success()
+        );
+
+        // Modified line: replace the working "B" with HEAD's "b".
+        std::fs::write(&file, "a\nB\nc\nd\n").expect("modify");
+        git_revert_block_at(&base, "tracked.txt", 2, 1, 1, 1).expect("revert modify");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), original);
+
+        // Pure addition: drop the inserted line, keeping the rest untouched.
+        std::fs::write(&file, "a\nb\nb2\nc\nd\n").expect("insert");
+        git_revert_block_at(&base, "tracked.txt", 0, 0, 2, 1).expect("revert insert");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), original);
+
+        // Pure deletion: put the removed line back before "c".
+        std::fs::write(&file, "a\nc\nd\n").expect("delete");
+        git_revert_block_at(&base, "tracked.txt", 2, 1, 1, 0).expect("revert delete");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), original);
+
+        // A missing final newline survives the round trip.
+        std::fs::write(&file, "a\nb\nc\nd").expect("no newline");
+        git_revert_block_at(&base, "tracked.txt", 4, 1, 3, 1).expect("revert last line");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "a\nb\nc\nd");
+
+        // Untracked files can have their added lines reverted to nothing.
+        std::fs::write(base.join("new.txt"), "x\ny\n").expect("new file");
+        git_revert_block_at(&base, "new.txt", 0, 0, 0, 2).expect("revert new file");
+        assert_eq!(std::fs::read_to_string(base.join("new.txt")).expect("read"), "");
+
+        // Stale blocks and paths outside the project are rejected.
+        assert!(git_revert_block_at(&base, "tracked.txt", 2, 1, 999, 1).is_err());
+        assert!(git_revert_block_at(&base, "../outside.txt", 0, 0, 0, 1).is_err());
+
         let _ = std::fs::remove_dir_all(&base);
     }
 

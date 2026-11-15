@@ -4,7 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Muxi Studio</title>
+  <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <link rel="stylesheet" href="styles.css">
+  <script src="vendor/xterm/xterm.js" defer></script>
+  <script src="vendor/xterm/addon-fit.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -20,7 +23,7 @@
     </aside>
     <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-aria="resizeSidebar" data-i18n-title="resizeSidebarHint" aria-label="Resize sidebar" title="Drag to resize; arrow keys adjust; double-click resets"></div>
     <main class="main">
-      <header class="topbar"><div class="breadcrumbs"><span id="workspace-name">Workspace</span><span class="separator">/</span><strong id="header-file">Get started</strong></div><div class="top-actions"><button class="text-button" id="settings-button" data-i18n-title="settings" data-i18n-aria="settings" title="Settings" aria-label="Settings">⚙</button><button class="text-button" id="rewind-button">↶ <span data-i18n="rewind">Rewind</span></button><button class="primary small" id="save-button" disabled><span data-i18n="saveFile">Save file</span> <kbd>Ctrl S</kbd></button></div></header>
+      <header class="topbar"><div class="breadcrumbs"><span id="workspace-name">Workspace</span><span class="separator">/</span><strong id="header-file">Get started</strong></div><div class="top-actions"><button class="text-button top-terminal" id="terminal-button" data-i18n-title="openTerminal" data-i18n-aria="openTerminal" title="Open terminal" aria-label="Open terminal"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></button><button class="text-button top-terminal" id="scm-button" data-i18n-title="sourceControlToggle" data-i18n-aria="sourceControlToggle" title="Toggle source control" aria-label="Toggle source control"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6" r="2.2"/><circle cx="6.5" cy="18" r="2.2"/><circle cx="17.5" cy="9.5" r="2.2"/><path d="M6.5 8.2v7.6M8.7 6h4.3a2.3 2.3 0 0 1 2.3 2.3v.9"/></svg></button><button class="text-button top-terminal top-settings" id="settings-button" data-i18n-title="settings" data-i18n-aria="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button><button class="text-button" id="rewind-button">↶ <span data-i18n="rewind">Rewind</span></button><button class="primary small" id="save-button" disabled><span data-i18n="saveFile">Save file</span> <kbd>Ctrl S</kbd></button></div></header>
       <div class="content">
         <section class="editor-panel" id="editor-panel" data-i18n-aria="editor" aria-label="File editor">
           <div class="panel-header"><div><span class="eyebrow">EDITOR</span><h1 id="editor-title">Your workspace</h1><p id="editor-path">Select a file to start editing.</p></div><div class="panel-actions"><span class="file-indicator" id="file-indicator">Ready</span><button class="outline-button format-button" id="format-button" type="button" data-i18n="formatCode" data-i18n-title="formatCode" data-i18n-aria="formatCode" title="Format code" aria-label="Format code" disabled>Format code</button><button class="icon-button panel-collapse" id="show-chat" type="button" data-i18n-title="showChat" data-i18n-aria="showChat" title="Show AI assistant" aria-label="Show AI assistant" hidden>«</button><button class="icon-button panel-collapse" id="collapse-editor" type="button" data-i18n-title="collapseEditor" data-i18n-aria="collapseEditor" title="Collapse editor" aria-label="Collapse editor">«</button></div></div>
@@ -83,10 +86,22 @@
           </form>
           <p class="chat-disclaimer" data-i18n="disclaimer">AI-generated content may be inaccurate; verify important information.</p>
         </section>
+        <section class="terminal-panel" id="terminal-panel" hidden data-i18n-aria="terminalPanel" aria-label="Terminal">
+          <div class="terminal-resizer" id="terminal-resizer" role="separator" aria-orientation="horizontal" tabindex="0" data-i18n-aria="resizeTerminal" data-i18n-title="resizeTerminalHint" title="Drag to resize; arrow keys adjust; double-click resets" aria-label="Resize terminal"></div>
+          <div class="terminal-head">
+            <div class="terminal-tabs" id="terminal-tabs" role="tablist" data-i18n-aria="terminals" aria-label="Terminals"></div>
+            <button class="terminal-add" id="terminal-add" type="button" data-i18n-title="terminalNewTab" data-i18n-aria="terminalNewTab" title="New terminal" aria-label="New terminal">＋</button>
+            <div class="terminal-head-actions">
+              <span class="terminal-shell" id="terminal-shell"></span>
+              <button class="terminal-close" id="terminal-close" type="button" data-i18n-title="terminalClose" data-i18n-aria="terminalClose" title="Close terminal panel" aria-label="Close terminal panel">×</button>
+            </div>
+          </div>
+          <div class="terminal-body" id="terminal-body"></div>
+        </section>
         <footer class="statusbar" id="statusbar">
           <button class="status-item" id="status-project" type="button" aria-haspopup="menu" data-i18n-title="switchMainProject" title="Switch main project" aria-label="Switch main project"><span class="status-icon" aria-hidden="true">▧</span><span class="status-label" id="status-project-name">—</span><span class="status-path" id="status-project-path"></span></button>
           <span class="status-separator" aria-hidden="true"></span>
-          <button class="status-item" id="status-branch" type="button" aria-haspopup="menu" data-i18n-title="switchBranch" title="Switch branch" aria-label="Switch branch" disabled><span class="status-icon" aria-hidden="true">⑂</span><span class="status-label" id="status-branch-name">—</span></button>
+          <button class="status-item" id="status-branch" type="button" aria-haspopup="menu" data-i18n-title="switchBranch" title="Switch branch" aria-label="Switch branch" disabled><span class="status-icon" aria-hidden="true">⑂</span><span class="status-label" id="status-branch-name">—</span><span class="status-changes" id="status-changes" hidden><span class="status-add" id="status-add">+0</span><span class="status-del" id="status-del">-0</span></span></button>
           <div class="status-tokens" id="status-tokens" role="group">
             <span class="status-token" id="status-token-input"><span class="token-arrow" aria-hidden="true">↑</span><span id="token-input">0</span></span>
             <span class="status-token" id="status-token-output"><span class="token-arrow" aria-hidden="true">↓</span><span id="token-output">0</span></span>
@@ -95,6 +110,88 @@
       </div>
     </main>
   </div>
+  <aside class="scm-panel" id="scm-panel" hidden data-i18n-aria="sourceControl" aria-label="Source control">
+    <div class="scm-main">
+      <div class="scm-head">
+        <strong data-i18n="commit">Commit</strong>
+        <div class="scm-head-actions">
+          <button class="scm-icon-button" id="scm-stash" type="button" data-i18n-title="stashChanges" data-i18n-aria="stashChanges" title="Stash changes" aria-label="Stash changes"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v9m0 0 3.5-3.5M12 12 8.5 8.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></button>
+          <button class="scm-icon-button" id="scm-new-file" type="button" data-i18n-title="newFileAction" data-i18n-aria="newFileAction" title="New file" aria-label="New file"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M12 12v6M9 15h6"/></svg></button>
+          <button class="scm-icon-button" id="scm-discard-all" type="button" data-action="discard" data-i18n-title="discardAll" data-i18n-aria="discardAll" title="Discard all changes" aria-label="Discard all changes"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9h11a5 5 0 0 1 0 10h-6M4 9l4-4M4 9l4 4"/></svg></button>
+          <button class="scm-icon-button" id="scm-refresh" type="button" data-i18n-title="refresh" data-i18n-aria="refresh" title="Refresh" aria-label="Refresh">⟳</button>
+          <button class="scm-icon-button" id="scm-expand" type="button" data-i18n-title="expandScm" data-i18n-aria="expandScm" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
+          <button class="scm-icon-button" id="scm-close" type="button" data-i18n-title="close" data-i18n-aria="close" title="Close" aria-label="Close">−</button>
+        </div>
+      </div>
+      <div class="scm-scroll">
+        <section class="scm-section scm-changes">
+          <div class="scm-section-head">
+            <label class="scm-check"><input type="checkbox" id="scm-changes-check" data-i18n-aria="changes" aria-label="Changes"></label>
+            <button class="scm-section-toggle" id="scm-changes-toggle" type="button" aria-expanded="true"><span class="scm-caret" aria-hidden="true">▾</span><span data-i18n="changes">Changes</span></button>
+            <span class="scm-section-count" id="scm-count">0</span>
+          </div>
+          <div id="scm-changes-body"><div class="scm-files" id="scm-files" role="list"></div></div>
+        </section>
+        <section class="scm-section scm-unversioned" id="scm-unversioned-section">
+          <div class="scm-section-head">
+            <label class="scm-check"><input type="checkbox" id="scm-unversioned-check" data-i18n-aria="unversionedFiles" aria-label="Unversioned files"></label>
+            <button class="scm-section-toggle" id="scm-unversioned-toggle" type="button" aria-expanded="true"><span class="scm-caret" aria-hidden="true">▾</span><span data-i18n="unversionedFiles">Unversioned Files</span></button>
+            <span class="scm-section-count" id="scm-unversioned-count">0</span>
+          </div>
+          <div id="scm-unversioned-body"><div class="scm-files" id="scm-unversioned-files" role="list"></div></div>
+        </section>
+        <section class="scm-graph">
+          <div class="scm-section-head">
+            <button class="scm-section-toggle" id="scm-graph-toggle" type="button" aria-expanded="true"><span class="scm-caret" aria-hidden="true">▾</span><span data-i18n="graph">Graph</span></button>
+            <select class="scm-graph-badge" id="scm-graph-mode" data-i18n-aria="graphRange" aria-label="Commit range">
+              <option value="auto" data-i18n="graphAuto">Auto</option>
+              <option value="all" data-i18n="graphAll">All branches</option>
+            </select>
+            <span class="scm-commit-total" id="scm-commit-total" hidden></span>
+          </div>
+          <div class="scm-graph-list" id="scm-graph" role="list"></div>
+        </section>
+      </div>
+      <form class="scm-commit" id="scm-commit-form">
+        <label class="scm-amend"><input type="checkbox" id="scm-amend"><span data-i18n="amend">Amend</span></label>
+        <textarea id="scm-message" rows="3" spellcheck="false" maxlength="5000" data-i18n-placeholder="commitPlaceholder" placeholder="Message (Ctrl+Enter to commit)" data-i18n-aria="commitMessage" aria-label="Commit message"></textarea>
+        <button class="scm-commit-button" id="scm-commit" type="submit" disabled><span class="scm-commit-check" aria-hidden="true">✓</span><span data-i18n="commit">Commit</span></button>
+      </form>
+    </div>
+    <div class="scm-main-resizer" id="scm-main-resizer" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-aria="resizeCommitPanel" data-i18n-title="resizeCommitPanelHint" aria-label="Resize commit panel" title="Drag to resize; double-click resets"></div>
+    <div class="scm-diff" id="scm-diff" hidden>
+      <div class="scm-diff-tab">
+        <span class="scm-diff-tab-label" id="scm-diff-tab"></span>
+        <button class="scm-icon-button" id="scm-diff-close" type="button" data-i18n-title="close" data-i18n-aria="close" title="Close" aria-label="Close">×</button>
+      </div>
+      <div class="scm-diff-toolbar">
+        <button class="scm-tool-button" id="scm-diff-prev" type="button" data-i18n-title="prevDiff" data-i18n-aria="prevDiff" title="Previous difference" aria-label="Previous difference"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+        <button class="scm-tool-button" id="scm-diff-next" type="button" data-i18n-title="nextDiff" data-i18n-aria="nextDiff" title="Next difference" aria-label="Next difference"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12l7 7 7-7"/></svg></button>
+        <button class="scm-tool-button" id="scm-diff-open" type="button" data-i18n-title="openInEditor" data-i18n-aria="openInEditor" title="Open in editor" aria-label="Open in editor"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 17 17 7M9 7h8v8"/></svg></button>
+        <span class="scm-tool-divider" aria-hidden="true"></span>
+        <button class="scm-tool-button scm-view-toggle" id="scm-diff-mode" type="button" title="Side-by-side"></button>
+        <span class="scm-toolbar-spacer"></span>
+        <button class="scm-tool-button" id="scm-diff-zoom-out" type="button" data-i18n-title="zoomOut" data-i18n-aria="zoomOut" title="Zoom out" aria-label="Zoom out">−</button>
+        <button class="scm-tool-button" id="scm-diff-zoom-in" type="button" data-i18n-title="zoomIn" data-i18n-aria="zoomIn" title="Zoom in" aria-label="Zoom in">＋</button>
+        <span class="scm-diff-summary" id="scm-diff-summary"></span>
+      </div>
+      <div class="scm-diff-notice" id="scm-diff-notice" hidden></div>
+      <div class="scm-diff-panes" id="scm-diff-panes">
+        <div class="sbs-pane">
+          <div class="sbs-pane-head"><span id="scm-diff-old-label">HEAD</span></div>
+          <div class="sbs-lines" id="scm-diff-old"></div>
+        </div>
+        <div class="sbs-gutter" id="scm-diff-gutter">
+          <div class="sbs-gutter-track" id="scm-diff-gutter-track"></div>
+        </div>
+        <div class="sbs-pane">
+          <div class="sbs-pane-head"><span id="scm-diff-new-label">Working tree</span></div>
+          <div class="sbs-lines" id="scm-diff-new"></div>
+        </div>
+      </div>
+      <div class="scm-diff-body" id="scm-diff-body" hidden></div>
+    </div>
+  </aside>
   <div id="toast" class="toast" role="alert" hidden></div>
   <div id="context-menu" class="context-menu" role="menu" hidden></div>
   <dialog id="search-dialog" class="modal search-modal"><div class="search-input-wrap"><span>⌕</span><input id="search-input" data-i18n-placeholder="searchPlaceholder" placeholder="Search workspace files..." autocomplete="off" data-i18n-aria="searchFiles" aria-label="Search files"><kbd>ESC</kbd></div><div id="search-results" class="search-results" role="listbox" data-i18n-aria="searchResults" aria-label="File search results"></div><div class="modal-footer"><span data-i18n="selectHint">↑↓ / Ctrl J K to select</span><span data-i18n="openHint">↵ to open</span></div></dialog>
@@ -119,6 +216,8 @@
           <div class="settings-pane" id="settings-pane-general" role="tabpanel" aria-labelledby="settings-tab-general" data-settings-pane="general">
             <label class="setting-row"><span data-i18n="language">Language</span><select id="setting-language" autocomplete="off"><option value="en">English</option><option value="zh">简体中文</option></select></label>
             <p class="setting-note" data-i18n="languageNote">The interface language changes immediately.</p>
+            <label class="setting-row" id="terminal-setting-row"><span data-i18n="terminalSetting">Default shell</span><select id="setting-terminal" autocomplete="off"><option value="powershell" data-i18n="terminalPowerShell">Windows PowerShell</option><option value="pwsh" data-i18n="terminalPwsh">PowerShell 7</option><option value="cmd" data-i18n="terminalCmd">Command Prompt</option><option value="ubuntu" data-i18n="terminalUbuntu">Ubuntu (WSL)</option></select></label>
+            <p class="setting-note" id="terminal-setting-note" data-i18n="terminalSettingNote">New terminal tabs open with this shell in the current project folder.</p>
           </div>
           <div class="settings-pane" id="settings-pane-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance" data-settings-pane="appearance" hidden>
             <div class="setting-label"><span data-i18n="avatar">Avatar</span><small data-i18n="avatarHint">Shown next to your messages.</small></div>

@@ -5,5 +5,21 @@
   "identifier": "com.muxi.desktop",
   "build": { "frontendDist": "../ui" },
   "app": { "withGlobalTauri": true, "windows": [{ "label": "main", "title": "Muxi", "width": 1200, "height": 800 }], "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost" } },
-  "bundle": { "active": false }
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "publisher": "Muxi",
+    "copyright": "Copyright © 2026 Muxi",
+    "category": "DeveloperTool",
+    "shortDescription": "Muxi desktop AI coding workspace",
+    "longDescription": "Muxi is a local-first desktop AI coding workspace with a file tree, editor, chat, image, database and Office previews, and token usage tracking.",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  }
 }

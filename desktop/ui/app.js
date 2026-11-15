@@ -1,7 +1,15 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const state = { workspaces: [], active: null, files: [], matches: [], selectedFile: 0, path: null, saved: '', previewKind: null, dbPath: null, dbRequest: 0, sheetPath: null, sheetRequest: 0, docPath: null, docRequest: 0, imageInfo: null, dbData: null, sheetData: null, docData: null, loadingFile: 0, sending: false, reply: null, checkpoints: [], selectedCheckpoint: -1, providerText: null, modelText: null, connectError: false, mode: 'manual', collapsed: null, tree: null, expanded: new Set(), treeRequest: 0, git: { repo: false, branch: '', branches: [] }, gitError: false, conversation: { summary: '', summary_upto: 0, messages: [] }, compactingNode: null, typingNode: null, avatar: '', attachments: [], mention: null, mentionLoading: false, mentionError: null, mentionPaths: new Map(), agentName: '', agentInstructions: '', models: [], ccModels: [], agentRoutes: [], modelChoice: '', defaultModel: '', turnStarted: 0, usage: { input: 0, output: 0 }, tokenTotals: { input: 0, output: 0 }, liveTicker: null };
+  const IS_MAC = /Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAgent || '');
+  const IS_WINDOWS = !IS_MAC && (/Win/i.test(navigator.platform || '') || /Windows/i.test(navigator.userAgent || ''));
+  // The commit view can be popped out into its own window. Rust tags that window
+  // before the page loads; the label check covers builds where the tag is absent.
+  const SCM_WINDOW = window.__MUXI_SCM_WINDOW__ === true || (() => {
+    try { return window.__TAURI__?.window?.getCurrentWindow?.()?.label === 'scm'; } catch { return false; }
+  })();
+  if (SCM_WINDOW) document.body.classList.add('scm-window');
+  const state = { workspaces: [], active: null, files: [], matches: [], selectedFile: 0, path: null, saved: '', previewKind: null, dbPath: null, dbRequest: 0, sheetPath: null, sheetRequest: 0, docPath: null, docRequest: 0, imageInfo: null, dbData: null, sheetData: null, docData: null, loadingFile: 0, sending: false, reply: null, checkpoints: [], selectedCheckpoint: -1, providerText: null, modelText: null, connectError: false, mode: 'manual', collapsed: null, tree: null, expanded: new Set(), treeRequest: 0, git: { repo: false, branch: '', branches: [] }, gitError: false, gitChanges: null, conversation: { summary: '', summary_upto: 0, messages: [] }, compactingNode: null, typingNode: null, avatar: '', attachments: [], mention: null, mentionLoading: false, mentionError: null, mentionPaths: new Map(), agentName: '', agentInstructions: '', models: [], ccModels: [], agentRoutes: [], modelChoice: '', defaultModel: '', turnStarted: 0, usage: { input: 0, output: 0 }, tokenTotals: { input: 0, output: 0 }, liveTicker: null };
   const welcomeTemplate = document.querySelector('.welcome')?.cloneNode(true) ?? null;
   // --- Internationalization -------------------------------------------------
   const STRINGS = {
@@ -39,6 +47,8 @@
       resizePanelsHint: 'Drag to resize; arrow keys adjust; double-click resets',
       resizeSidebar: 'Resize sidebar',
       resizeSidebarHint: 'Drag to resize the sidebar; arrow keys adjust; double-click resets',
+      resizeCommitPanel: 'Resize commit panel',
+      resizeCommitPanelHint: 'Drag to resize the commit list against the diff; double-click resets',
       collapseEditor: 'Collapse editor', showEditor: 'Show editor',
       collapseChat: 'Collapse AI assistant', showChat: 'Show AI assistant',
       searchFiles: 'Search files', connecting: 'Connecting', preparingWorkspace: 'Preparing workspace',
@@ -105,10 +115,59 @@
       close: 'Close', restoreFiles: 'Restore files', restoreConversation: 'Restore conversation',
       cancel: 'Cancel', restoreCheckpoint: 'Restore checkpoint',
       settings: 'Settings', settingsTitle: 'Settings', settingsHint: 'Choose the language, your avatar and how the agent behaves.',
-      settingsGeneral: 'General', settingsGeneralHint: 'Language and display preferences.',
+      settingsGeneral: 'General', settingsGeneralHint: 'Language, terminal and display preferences.',
       settingsAppearance: 'Appearance', settingsAppearanceHint: 'Choose the avatar shown beside your messages.',
       settingsAgents: 'Agents', settingsAgentsHint: 'Name the assistant, set its instructions and pick its model route.',
       language: 'Language', languageNote: 'The interface language changes immediately.', avatar: 'Avatar', avatarHint: 'Shown next to your messages.', avatarDefault: 'You', done: 'Done',
+      openTerminal: 'Toggle terminal', terminalSetting: 'Default shell',
+      terminalSettingNote: 'New terminal tabs open with this shell in the current project folder.',
+      terminalPwsh: 'PowerShell 7', terminalCmd: 'Command Prompt', terminalPowerShell: 'Windows PowerShell', terminalUbuntu: 'Ubuntu (WSL)',
+      terminalOpenFailed: 'Unable to start the terminal.',
+      terminalNewTab: 'New terminal', terminalClose: 'Close terminal panel',
+      terminalPanel: 'Terminal', terminals: 'Terminals',
+      terminalProcessExited: 'Process exited', terminalUnavailable: 'Terminal is unavailable.', terminalTitle: 'Terminal',
+      resizeTerminal: 'Resize terminal', resizeTerminalHint: 'Drag to resize; arrow keys adjust; double-click resets',
+      sourceControl: 'Source Control', sourceControlToggle: 'Toggle source control',
+      changes: 'Changes', graph: 'Graph', auto: 'Auto', commit: 'Commit',
+      graphAuto: 'Auto', graphAll: 'All branches', graphRange: 'Commit range',
+      stagedChanges: 'Staged Changes',
+      scmOpenFile: 'Open file', scmStage: 'Stage changes', scmUnstage: 'Unstage changes', scmDiscard: 'Discard changes',
+      scmDiscardConfirm: 'Discard changes in "{path}"? Untracked files will be deleted. This cannot be undone.',
+      scmRollback: 'Roll back to Unversioned Files',
+      scmRollbackConfirm: 'Roll back "{path}" to Unversioned Files? The file stays on disk but is no longer tracked by Git.',
+      noStagedChanges: 'Stage changes before committing.',
+      expandScm: 'Open in new window', collapseScm: 'Exit full screen',
+      stashChanges: 'Stash changes', stashConfirm: 'Stash all changes in this project, including untracked files?',
+      stashDone: 'Changes stashed',
+      newFileAction: 'New file', newFilePrompt: 'New file path (relative to the project)',
+      discardAll: 'Discard all changes', discardAllConfirm: 'Discard every change in this project? Untracked files will be deleted. This cannot be undone.',
+      stageAll: 'Stage all changes', unstageAll: 'Unstage all changes',
+      openInEditor: 'Open in editor',
+      diffStaged: 'Staged', diffWorking: 'Working tree',
+      diffEmpty: 'Select a file to view its git diff.', diffNone: 'No diff to show for this file.',
+      diffBinary: 'Binary file preview is not available.', diffFailed: 'Unable to load the diff.',
+      diffTruncated: 'Diff truncated to the first 2 MB.',
+      noUnversioned: 'No unversioned files.',
+      amend: 'Amend', unversionedFiles: 'Unversioned Files', filesCount: '{count} files', fileCountOne: '{count} file',
+      includeFile: 'Include in commit',
+      diffTab: 'Commit: {path}',
+      sideBySide: 'Side-by-side', unified: 'Unified', switchView: 'Switch diff view',
+      prevDiff: 'Previous difference', nextDiff: 'Next difference',
+      differences: '{count} differences', differenceOne: '{count} difference', workingTree: 'Working tree',
+      zoomIn: 'Zoom in', zoomOut: 'Zoom out',
+      revertAction: 'Revert', revertBlock: 'Revert change',
+      revertBlockConfirm: 'Revert this change in {path}?', revertBlockDone: 'Change reverted',
+      commitNothingSelected: 'Select at least one file to commit.',
+      commitAmended: 'Commit amended',
+      commitPlaceholder: 'Message (Ctrl+Enter to commit)',
+      commitMessage: 'Message (Ctrl+Enter to commit on "{branch}")',
+      commitRequired: 'Write a commit message first.',
+      commitDone: 'Changes committed', commitFailed: 'Commit failed',
+      noChanges: 'No changes in the working tree.',
+      noCommits: 'No commits yet.',
+      scmNoRepo: 'This project is not inside a Git repository.',
+      refresh: 'Refresh', changedFiles: '{count} changed files',
+      linesAdded: '{count} lines added', linesDeleted: '{count} lines deleted',
       agent: 'Agent', agentHint: 'Name and behaviour of the assistant.',
       agentName: 'Name', agentNamePlaceholder: 'AI Assistant',
       agentInstructions: 'Custom instructions',
@@ -194,6 +253,8 @@
       resizePanelsHint: '拖拽调整宽度；方向键微调；双击重置',
       resizeSidebar: '调整侧边栏宽度',
       resizeSidebarHint: '拖拽调整侧边栏宽度；方向键微调；双击重置',
+      resizeCommitPanel: '调整提交面板宽度',
+      resizeCommitPanelHint: '拖拽调整提交列表与差异视图的宽度；双击重置',
       collapseEditor: '折叠编辑器', showEditor: '显示编辑器',
       collapseChat: '折叠 AI 助手', showChat: '显示 AI 助手',
       searchFiles: '搜索文件', connecting: '正在连接', preparingWorkspace: '准备工作区',
@@ -260,10 +321,59 @@
       close: '关闭', restoreFiles: '恢复文件', restoreConversation: '恢复对话',
       cancel: '取消', restoreCheckpoint: '恢复检查点',
       settings: '设置', settingsTitle: '设置', settingsHint: '选择界面语言、头像和 agent 的行为。',
-      settingsGeneral: '通用', settingsGeneralHint: '语言与显示偏好。',
+      settingsGeneral: '通用', settingsGeneralHint: '语言、终端与显示偏好。',
       settingsAppearance: '外观', settingsAppearanceHint: '选择显示在消息旁的头像。',
       settingsAgents: 'Agent', settingsAgentsHint: '设置助手名称、自定义指令和模型路由。',
       language: '语言', languageNote: '界面语言会立即切换。', avatar: '头像', avatarHint: '显示在你的对话消息旁。', avatarDefault: '你', done: '完成',
+      openTerminal: '打开/关闭终端', terminalSetting: '默认 Shell',
+      terminalSettingNote: '新建终端标签会在当前项目目录中使用该 Shell。',
+      terminalPwsh: 'PowerShell 7', terminalCmd: '命令提示符', terminalPowerShell: 'Windows PowerShell', terminalUbuntu: 'Ubuntu (WSL)',
+      terminalOpenFailed: '无法启动终端。',
+      terminalNewTab: '新建终端', terminalClose: '关闭终端面板',
+      terminalPanel: '终端', terminals: '终端',
+      terminalProcessExited: '进程已退出', terminalUnavailable: '终端组件不可用。', terminalTitle: '终端',
+      resizeTerminal: '调整终端高度', resizeTerminalHint: '拖拽调整高度；方向键微调；双击重置',
+      sourceControl: '源代码管理', sourceControlToggle: '切换源代码管理',
+      changes: '更改', graph: '提交图', auto: '自动', commit: '提交',
+      graphAuto: '自动', graphAll: '全部分支', graphRange: '提交范围',
+      stagedChanges: '已暂存的更改',
+      scmOpenFile: '打开文件', scmStage: '暂存更改', scmUnstage: '取消暂存', scmDiscard: '放弃更改',
+      scmDiscardConfirm: '确定放弃“{path}”的更改吗？未跟踪文件会被删除，此操作不可撤销。',
+      scmRollback: '回退为未跟踪文件',
+      scmRollbackConfirm: '将“{path}”退回 Unversioned Files？文件保留在磁盘上，但不再被 Git 跟踪。',
+      noStagedChanges: '请先把更改暂存再提交。',
+      expandScm: '在新窗口打开', collapseScm: '退出全屏',
+      stashChanges: '收进 Stash', stashConfirm: '把这个项目的所有更改（含未跟踪文件）收进 Stash？',
+      stashDone: '已收进 Stash',
+      newFileAction: '新建文件', newFilePrompt: '新文件路径（相对项目根目录）',
+      discardAll: '放弃全部更改', discardAllConfirm: '放弃这个项目的全部更改？未跟踪文件会被删除，此操作不可撤销。',
+      stageAll: '暂存全部更改', unstageAll: '取消暂存全部',
+      openInEditor: '在编辑器中打开',
+      diffStaged: '已暂存', diffWorking: '工作区',
+      diffEmpty: '选择左侧文件查看 git diff。', diffNone: '该文件没有可显示的 diff。',
+      diffBinary: '二进制文件无法预览。', diffFailed: '无法加载 diff。',
+      diffTruncated: 'diff 已截断为前 2 MB。',
+      noUnversioned: '没有未跟踪文件。',
+      amend: '修订上次提交', unversionedFiles: '未跟踪文件', filesCount: '{count} 个文件', fileCountOne: '{count} 个文件',
+      includeFile: '包含在提交中',
+      diffTab: '提交：{path}',
+      sideBySide: '并排', unified: '统一', switchView: '切换 diff 视图',
+      prevDiff: '上一处差异', nextDiff: '下一处差异',
+      differences: '{count} 处差异', differenceOne: '{count} 处差异', workingTree: '工作区',
+      zoomIn: '放大', zoomOut: '缩小',
+      revertAction: '还原', revertBlock: '还原此更改',
+      revertBlockConfirm: '要还原 {path} 中的这处更改吗？', revertBlockDone: '已还原该更改',
+      commitNothingSelected: '请至少勾选一个文件再提交。',
+      commitAmended: '已修订提交',
+      commitPlaceholder: '提交信息（Ctrl+Enter 提交）',
+      commitMessage: '提交信息（Ctrl+Enter 提交到“{branch}”）',
+      commitRequired: '请先填写提交信息。',
+      commitDone: '已提交更改', commitFailed: '提交失败',
+      noChanges: '工作区没有更改。',
+      noCommits: '还没有提交记录。',
+      scmNoRepo: '此项目不在 Git 仓库中。',
+      refresh: '刷新', changedFiles: '共 {count} 个文件有更改',
+      linesAdded: '新增 {count} 行', linesDeleted: '删除 {count} 行',
       agent: 'Agent', agentHint: '助手的名称和说话方式。',
       agentName: '名称', agentNamePlaceholder: 'AI 助手',
       agentInstructions: '自定义指令',
@@ -586,7 +696,7 @@
   const MAX_PDF_BYTES = 8 * 1024 * 1024;
   const MAX_TEXT_BYTES = 256 * 1024;
   const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-  const TEXT_PATTERN = /\.(txt|md|markdown|json|ya?ml|toml|csv|log|rs|js|mjs|cjs|ts|tsx|jsx|css|scss|html?|py|go|java|c|h|cc|cpp|hpp|cs|rb|php|swift|kt|sql|xml|ini|cfg|conf|sh|bat|ps1)$/i;
+  const TEXT_PATTERN = /\.(txt|md|markdown|json|jsonc|ya?ml|toml|csv|log|rs|js|mjs|cjs|ts|tsx|jsx|vue|svelte|css|scss|sass|less|html?|py|go|java|c|h|cc|cpp|hpp|cs|rb|php|swift|kt|sql|xml|ini|cfg|conf|sh|bat|ps1)$/i;
   function attachmentIcon(kind) { return kind === 'document' ? '📕' : '📄'; }
   function formatSize(bytes) {
     return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
@@ -1188,6 +1298,345 @@
     if ($('settings-dialog').open) renderAvatarPicker();
     if ($('rewind-dialog').open) renderCheckpoints();
     updateComposerControlLabels();
+    if (scmUi.visible) renderScm();
+  }
+  // --- Terminal -------------------------------------------------------------
+  const TERMINAL_KEY = 'muxi.terminal';
+  const TERMINAL_HEIGHT_KEY = 'muxi.terminalHeight';
+  const TERMINAL_DEFAULT_HEIGHT = 280;
+  const TERMINAL_KINDS = ['powershell', 'pwsh', 'cmd', 'ubuntu'];
+  const TERMINAL_THEME = {
+    background: '#ffffff', foreground: '#333541', cursor: '#6559be', cursorAccent: '#ffffff',
+    selectionBackground: '#ddd8f5', selectionForeground: '#2b2d38',
+    black: '#333541', red: '#c05252', green: '#1a8f5a', yellow: '#b26a22',
+    blue: '#2563c9', magenta: '#8b5cf6', cyan: '#0f8b8d', white: '#e9eaf0',
+    brightBlack: '#8a8c9a', brightRed: '#d46a6a', brightGreen: '#2aa86f',
+    brightYellow: '#c9823c', brightBlue: '#4a7fdc', brightMagenta: '#a78bfa',
+    brightCyan: '#2aa3a5', brightWhite: '#ffffff'
+  };
+  const terminalSessions = new Map();
+  const terminalPending = new Map();
+  const terminalExitedEarly = new Set();
+  const terminalUi = { visible: false, activeId: null, height: savedTerminalHeight() };
+  let terminalKind = 'powershell';
+
+  function savedTerminalKind() {
+    try {
+      const value = localStorage.getItem(TERMINAL_KEY);
+      if (TERMINAL_KINDS.includes(value)) return value;
+    } catch {}
+    return 'powershell';
+  }
+  function savedTerminalHeight() {
+    try {
+      const value = Number(localStorage.getItem(TERMINAL_HEIGHT_KEY));
+      if (Number.isFinite(value) && value >= 140) return value;
+    } catch {}
+    return TERMINAL_DEFAULT_HEIGHT;
+  }
+  function applyTerminalKind(value, persist = true) {
+    terminalKind = TERMINAL_KINDS.includes(value) ? value : 'powershell';
+    const select = $('setting-terminal');
+    if (select) select.value = terminalKind;
+    if (persist) {
+      try { localStorage.setItem(TERMINAL_KEY, terminalKind); } catch {}
+    }
+  }
+  function initTerminalSetting() {
+    const row = $('terminal-setting-row');
+    const note = $('terminal-setting-note');
+    if (row) row.hidden = !IS_WINDOWS;
+    if (note) note.hidden = !IS_WINDOWS;
+    if (IS_WINDOWS) applyTerminalKind(savedTerminalKind(), false);
+  }
+  function updateTerminalButton() {
+    const button = $('terminal-button');
+    if (!button) return;
+    button.classList.toggle('active', terminalUi.visible);
+    button.setAttribute('aria-pressed', String(terminalUi.visible));
+    button.disabled = !activeProject();
+    const add = $('terminal-add');
+    if (add) add.disabled = !activeProject();
+  }
+  async function toggleTerminalPanel() {
+    if (!activeProject()) return;
+    if (terminalUi.visible) {
+      hideTerminalPanel();
+      return;
+    }
+    await showTerminalPanel();
+  }
+  async function showTerminalPanel() {
+    if (!activeProject()) return;
+    terminalUi.visible = true;
+    $('terminal-panel').hidden = false;
+    applyTerminalHeight(terminalUi.height);
+    updateTerminalButton();
+    const session = terminalSessions.size === 0 ? await createTerminalSession() : null;
+    if (session === null && terminalSessions.size === 0) {
+      hideTerminalPanel();
+      return;
+    }
+    if (terminalSessions.size > 0) activateTerminal(terminalUi.activeId || terminalSessions.keys().next().value);
+  }
+  function hideTerminalPanel() {
+    terminalUi.visible = false;
+    $('terminal-panel').hidden = true;
+    updateTerminalButton();
+  }
+  async function createTerminalSession() {
+    if (!activeProject()) return null;
+    if (typeof Terminal !== 'function' || !window.FitAddon?.FitAddon) {
+      notify(t('terminalUnavailable'));
+      return null;
+    }
+    let opened;
+    try {
+      opened = await invoke('terminal_open', { kind: terminalKind, cols: 80, rows: 24 });
+    } catch (error) {
+      console.error(error);
+      notify(t('terminalOpenFailed'));
+      return null;
+    }
+    const pane = document.createElement('div');
+    pane.className = 'terminal-pane active';
+    for (const existing of terminalSessions.values()) {
+      existing.pane.classList.remove('active');
+      existing.tab?.classList.remove('active');
+      existing.tab?.setAttribute('aria-selected', 'false');
+    }
+    $('terminal-body').append(pane);
+    const term = new Terminal({
+      fontFamily: 'Consolas, "Cascadia Mono", "Courier New", monospace',
+      fontSize: 12,
+      lineHeight: 1.3,
+      cursorBlink: true,
+      scrollback: 5000,
+      theme: TERMINAL_THEME,
+      macOptionIsMeta: true
+    });
+    const fit = new window.FitAddon.FitAddon();
+    term.loadAddon(fit);
+    const baseTitle = opened.title || t('terminalTitle');
+    const usedTitles = new Set([...terminalSessions.values()].map(item => item.title));
+    let title = baseTitle;
+    let suffix = 2;
+    while (usedTitles.has(title)) title = `${baseTitle} ${suffix++}`;
+    const session = {
+      id: opened.id,
+      title,
+      shell: opened.shell || '',
+      term, fit, pane, tab: null, exited: false
+    };
+    terminalSessions.set(opened.id, session);
+    term.open(pane);
+    const pending = terminalPending.get(opened.id);
+    if (pending) {
+      for (const chunk of pending) term.write(chunk);
+      terminalPending.delete(opened.id);
+    }
+    if (terminalExitedEarly.delete(opened.id)) {
+      session.exited = true;
+      term.write(`\r\n\x1b[38;5;245m${t('terminalProcessExited')}\x1b[0m\r\n`);
+    }
+    term.onData(data => {
+      if (!session.exited) invoke('terminal_write', { id: session.id, data }).catch(() => {});
+    });
+    term.onResize(({ cols, rows }) => {
+      if (!session.exited) invoke('terminal_resize', { id: session.id, rows, cols }).catch(() => {});
+    });
+    terminalUi.activeId = opened.id;
+    renderTerminalTabs();
+    requestAnimationFrame(() => {
+      if (terminalUi.visible) {
+        fitTerminal(session);
+        term.focus();
+      }
+    });
+    return session;
+  }
+  function renderTerminalTabs() {
+    const tabs = $('terminal-tabs');
+    tabs.replaceChildren();
+    for (const session of terminalSessions.values()) {
+      const active = session.id === terminalUi.activeId;
+      const tab = document.createElement('div');
+      tab.className = 'terminal-tab' + (active ? ' active' : '') + (session.exited ? ' exited' : '');
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      tab.title = session.title;
+      const icon = document.createElement('span');
+      icon.className = 'terminal-tab-icon';
+      icon.textContent = '▣';
+      const label = document.createElement('span');
+      label.className = 'terminal-tab-label';
+      label.textContent = session.title;
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'terminal-tab-close';
+      close.textContent = '×';
+      close.title = t('terminalClose');
+      close.setAttribute('aria-label', `${t('terminalClose')}: ${session.title}`);
+      close.addEventListener('click', event => {
+        event.stopPropagation();
+        closeTerminalSession(session.id);
+      });
+      tab.addEventListener('click', () => activateTerminal(session.id));
+      tab.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          activateTerminal(session.id);
+        }
+      });
+      tab.append(icon, label, close);
+      session.tab = tab;
+      tabs.append(tab);
+    }
+    $('terminal-shell').textContent = terminalSessions.get(terminalUi.activeId)?.shell || '';
+    $('terminal-add').disabled = !activeProject();
+  }
+  function activateTerminal(id) {
+    const session = terminalSessions.get(id);
+    if (!session) return;
+    terminalUi.activeId = id;
+    for (const item of terminalSessions.values()) {
+      const active = item.id === id;
+      item.pane.classList.toggle('active', active);
+      if (item.tab) {
+        item.tab.classList.toggle('active', active);
+        item.tab.setAttribute('aria-selected', String(active));
+        item.tab.tabIndex = active ? 0 : -1;
+      }
+    }
+    $('terminal-shell').textContent = session.shell || '';
+    requestAnimationFrame(() => {
+      if (terminalUi.visible) {
+        fitTerminal(session);
+        session.term.focus();
+      }
+    });
+  }
+  async function closeTerminalSession(id) {
+    const session = terminalSessions.get(id);
+    if (!session) return;
+    const order = [...terminalSessions.keys()];
+    const index = order.indexOf(id);
+    terminalSessions.delete(id);
+    terminalPending.delete(id);
+    terminalExitedEarly.delete(id);
+    session.term.dispose();
+    session.pane.remove();
+    try { await invoke('terminal_close', { id }); } catch {}
+    if (terminalUi.activeId === id) {
+      const remaining = [...terminalSessions.keys()];
+      terminalUi.activeId = remaining[Math.max(0, index - 1)] || remaining[0] || null;
+    }
+    renderTerminalTabs();
+    if (terminalUi.activeId) {
+      activateTerminal(terminalUi.activeId);
+    } else if (terminalUi.visible) {
+      hideTerminalPanel();
+    }
+  }
+  function handleTerminalOutput(payload) {
+    const id = payload?.id;
+    const data = payload?.data;
+    if (!id || !Array.isArray(data)) return;
+    const session = terminalSessions.get(id);
+    if (session) {
+      session.term.write(new Uint8Array(data));
+      return;
+    }
+    const chunks = terminalPending.get(id) || [];
+    if (chunks.length < 1024) chunks.push(new Uint8Array(data));
+    terminalPending.set(id, chunks);
+  }
+  function handleTerminalExit(payload) {
+    const session = terminalSessions.get(payload?.id);
+    if (!session) {
+      if (payload?.id) terminalExitedEarly.add(payload.id);
+      return;
+    }
+    if (session.exited) return;
+    session.exited = true;
+    session.term.write(`\r\n\x1b[38;5;245m${t('terminalProcessExited')}\x1b[0m\r\n`);
+    session.tab?.classList.add('exited');
+  }
+  function fitTerminal(session) {
+    if (!terminalUi.visible || !session || !session.pane.classList.contains('active')) return;
+    try { session.fit.fit(); } catch {}
+  }
+  function fitActiveTerminal() {
+    fitTerminal(terminalSessions.get(terminalUi.activeId));
+  }
+  function terminalHeightBounds() {
+    return { min: 140, max: Math.max(180, Math.round(window.innerHeight * 0.7)) };
+  }
+  function applyTerminalHeight(height) {
+    const { min, max } = terminalHeightBounds();
+    terminalUi.height = Math.min(max, Math.max(min, Math.round(height)));
+    $('terminal-panel').style.height = `${terminalUi.height}px`;
+    requestAnimationFrame(fitActiveTerminal);
+  }
+  function persistTerminalHeight() {
+    try { localStorage.setItem(TERMINAL_HEIGHT_KEY, String(terminalUi.height)); } catch {}
+  }
+  function initTerminalResizer() {
+    const resizer = $('terminal-resizer');
+    let drag = null;
+    resizer.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      drag = { y: event.clientY, height: $('terminal-panel').getBoundingClientRect().height };
+      resizer.classList.add('dragging');
+      document.body.classList.add('terminal-resizing');
+      try { resizer.setPointerCapture(event.pointerId); } catch {}
+      event.preventDefault();
+    });
+    resizer.addEventListener('pointermove', event => {
+      if (!drag) return;
+      applyTerminalHeight(drag.height + drag.y - event.clientY);
+    });
+    const end = event => {
+      if (!drag) return;
+      drag = null;
+      resizer.classList.remove('dragging');
+      document.body.classList.remove('terminal-resizing');
+      try { resizer.releasePointerCapture(event.pointerId); } catch {}
+      persistTerminalHeight();
+    };
+    resizer.addEventListener('pointerup', end);
+    resizer.addEventListener('pointercancel', end);
+    resizer.addEventListener('keydown', event => {
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        applyTerminalHeight(terminalUi.height + 24);
+        persistTerminalHeight();
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        applyTerminalHeight(terminalUi.height - 24);
+        persistTerminalHeight();
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        applyTerminalHeight(TERMINAL_DEFAULT_HEIGHT);
+        persistTerminalHeight();
+      }
+    });
+    resizer.addEventListener('dblclick', () => {
+      applyTerminalHeight(TERMINAL_DEFAULT_HEIGHT);
+      persistTerminalHeight();
+    });
+  }
+  function initTerminalPanel() {
+    applyTerminalHeight(terminalUi.height);
+    initTerminalResizer();
+    $('terminal-button').addEventListener('click', toggleTerminalPanel);
+    $('terminal-close').addEventListener('click', hideTerminalPanel);
+    $('terminal-add').addEventListener('click', () => {
+      if (activeProject()) createTerminalSession();
+    });
+    window.addEventListener('resize', () => applyTerminalHeight(terminalUi.height));
+    updateTerminalButton();
   }
   // --- Settings sidebar -----------------------------------------------------
   const SETTINGS_SECTIONS = ['general', 'appearance', 'agents'];
@@ -1237,6 +1686,7 @@
   $('close-settings').addEventListener('click', () => $('settings-dialog').close());
   $('done-settings').addEventListener('click', () => $('settings-dialog').close());
   $('setting-language').addEventListener('change', event => setLanguage(event.target.value));
+  $('setting-terminal').addEventListener('change', event => applyTerminalKind(event.target.value));
   $('setting-agent-name').addEventListener('input', event => setAgentName(event.target.value));
   $('setting-agent-instructions').addEventListener('input', event => setAgentInstructions(event.target.value));
   $('agent-route-add').addEventListener('click', () => resetRouteForm());
@@ -1355,6 +1805,8 @@
       group.append(list); nav.append(group);
     });
     $('workspace-name').textContent = activeWorkspace()?.name || t('workspace');
+    updateTerminalButton();
+    updateScmButton();
     renderStatusBar();
   }
   function openWorkspaceDialog() {
@@ -1612,15 +2064,6 @@
   window.addEventListener('resize', hideTreeMenu);
   $('file-tree').addEventListener('scroll', hideTreeMenu);
   // --- Status bar ----------------------------------------------------------
-  async function loadGitInfo() {
-    if (!activeProject()) {
-      state.git = { repo: false, branch: '', branches: [] }; state.gitError = false;
-    } else {
-      try { state.git = await invoke('git_info'); state.gitError = false; }
-      catch { state.git = { repo: false, branch: '', branches: [] }; state.gitError = true; }
-    }
-    renderStatusBar();
-  }
   function renderStatusBar() {
     const workspace = activeWorkspace();
     const project = activeProject();
@@ -1637,6 +2080,16 @@
     branch.disabled = !repo;
     branch.title = repo ? `${t('switchBranch')}\n${state.git.branch}` : (project ? t('noGitRepo') : t('noProject'));
     $('status-branch-name').textContent = repo ? (state.git.branch || '—') : (project ? t('noGitRepo') : '—');
+    const changes = repo && state.gitChanges && state.gitChanges.repo ? state.gitChanges : null;
+    const counts = $('status-changes');
+    const hasLines = Boolean(changes && (changes.insertions > 0 || changes.deletions > 0));
+    counts.hidden = !hasLines;
+    if (hasLines) {
+      $('status-add').textContent = `+${changes.insertions}`;
+      $('status-del').textContent = `-${changes.deletions}`;
+      counts.title = `${t('changedFiles', { count: changes.files.length })}\n${t('linesAdded', { count: changes.insertions })}\n${t('linesDeleted', { count: changes.deletions })}`;
+      counts.setAttribute('aria-label', counts.title);
+    }
   }
   function tokenCount(value) {
     const count = Number(value);
@@ -1717,6 +2170,1086 @@
   }
   $('status-project').addEventListener('click', openProjectMenu);
   $('status-branch').addEventListener('click', openBranchMenu);
+  // --- Source control ------------------------------------------------------
+  const SCM_GRAPH_COLORS = ['#8b7ee0', '#5fb3a1', '#d6a24a', '#d16b86', '#5f9ed6', '#a97ed6', '#6fbf73', '#c58a5a'];
+  const SCM_GRAPH_HEIGHT = 34;
+  const SCM_GRAPH_STEP = 12;
+  const SCM_RELATIVE = {
+    en: new Intl.RelativeTimeFormat('en', { numeric: 'auto' }),
+    zh: new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' })
+  };
+  const scmUi = {
+    visible: false, loading: false, data: null, committing: false,
+    expanded: false, selection: null, diff: null, diffToken: 0,
+    groups: { changes: [], unversioned: [] },
+    included: new Set(), known: new Set(),
+    view: localStorage.getItem('muxi.scmDiffView') === 'unified' ? 'unified' : 'side',
+    zoom: Number(localStorage.getItem('muxi.scmDiffZoom')) || 12,
+    blocks: [], blockIndex: -1, rowElements: { old: [], new: [] }, reverting: false, diffStale: true, graphKey: '', pending: false,
+    // Mirrors VS Code's graph range selector: "auto" follows the checked-out
+    // branch and its upstream, "all" walks every ref.
+    graphMode: localStorage.getItem('muxi.scmGraphMode') === 'all' ? 'all' : 'auto',
+  };
+  const SCM_DIFF_MAX_LINES = 4000;
+  function scmLaneX(lane) { return 8 + lane * SCM_GRAPH_STEP; }
+  function scmLaneColor(lane) { return SCM_GRAPH_COLORS[lane % SCM_GRAPH_COLORS.length]; }
+  function scmWhen(seconds) {
+    const delta = Math.round(Date.now() / 1000) - Number(seconds || 0);
+    const formatter = SCM_RELATIVE[language] || SCM_RELATIVE.en;
+    for (const [unit, size] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) {
+      if (Math.abs(delta) >= size) return formatter.format(-Math.round(delta / size), unit);
+    }
+    return formatter.format(-Math.max(delta, 0), 'second');
+  }
+  function updateScmButton() {
+    const button = $('scm-button');
+    if (!button) return;
+    button.classList.toggle('active', scmUi.visible);
+    button.setAttribute('aria-pressed', String(scmUi.visible));
+    button.disabled = !activeProject();
+    if (button.disabled && scmUi.visible) hideScmPanel();
+  }
+  function toggleScmPanel() {
+    if (scmUi.visible) hideScmPanel();
+    else showScmPanel();
+  }
+  async function showScmPanel() {
+    if (!activeProject()) return;
+    scmUi.visible = true;
+    $('scm-panel').hidden = false;
+    updateScmButton();
+    await loadScm();
+  }
+  function hideScmPanel() {
+    // The popup window exists only to show the panel; it closes with the window.
+    if (SCM_WINDOW) return;
+    scmUi.visible = false;
+    if (scmUi.expanded) {
+      scmUi.expanded = false;
+      applyScmExpanded();
+    }
+    $('scm-panel').hidden = true;
+    updateScmButton();
+  }
+  function applyScmExpanded() {
+    const panel = $('scm-panel');
+    panel.classList.toggle('expanded', scmUi.expanded);
+    if (scmUi.expanded) applyScmMainWidth(scmMainWidth);
+    const button = $('scm-expand');
+    const label = t(scmUi.expanded ? 'collapseScm' : 'expandScm');
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-pressed', String(scmUi.expanded));
+    $('scm-diff').hidden = !scmUi.expanded;
+    applyScmDiffView();
+    syncScmDiffSelection();
+    if (!scmUi.expanded) return;
+    if (scmUi.selection) loadScmDiff();
+    else renderScmDiff();
+  }
+  // The commit view opens as its own window instead of covering the workspace
+  // in place; re-clicking focuses the window Rust already created.
+  function toggleScmExpanded() {
+    if (SCM_WINDOW) return;
+    invoke('open_scm_window').catch(notify);
+  }
+  // --- Expanded commit panel layout ---------------------------------------
+  const SCM_MAIN_WIDTH_KEY = 'muxi.scmMainWidth';
+  const DEFAULT_SCM_MAIN_WIDTH = 420;
+  const MIN_SCM_MAIN_WIDTH = 260;
+  let scmMainWidth = (() => {
+    try {
+      const value = Number(localStorage.getItem(SCM_MAIN_WIDTH_KEY));
+      if (Number.isFinite(value) && value >= MIN_SCM_MAIN_WIDTH) return value;
+    } catch {}
+    return DEFAULT_SCM_MAIN_WIDTH;
+  })();
+  function clampScmMainWidth(width) {
+    // Keep at least 280px for the diff pane so the handle cannot swallow it.
+    const max = Math.max(MIN_SCM_MAIN_WIDTH, $('scm-panel').clientWidth - 280);
+    return Math.round(Math.min(Math.max(width, MIN_SCM_MAIN_WIDTH), max));
+  }
+  function applyScmMainWidth(width) {
+    scmMainWidth = clampScmMainWidth(width);
+    $('scm-panel').style.setProperty('--scm-main-width', `${scmMainWidth}px`);
+  }
+  function persistScmMainWidth() {
+    try { localStorage.setItem(SCM_MAIN_WIDTH_KEY, String(scmMainWidth)); } catch {}
+  }
+  function activateScmFile(file) {
+    scmUi.selection = { path: file.path };
+    scmUi.diff = null;
+    syncScmDiffSelection();
+    if (scmUi.expanded) loadScmDiff();
+    else openFile(file.path);
+  }
+  function updateScmDiffHeader() {
+    const selection = scmUi.selection;
+    const label = $('scm-diff-tab');
+    if (selection) {
+      const name = selection.path.slice(selection.path.lastIndexOf('/') + 1);
+      label.textContent = t('diffTab', { path: name });
+      label.title = selection.path;
+    } else {
+      label.textContent = t('commit');
+      label.title = '';
+    }
+    for (const id of ['scm-diff-open', 'scm-diff-close', 'scm-diff-prev', 'scm-diff-next']) {
+      $(id).hidden = !selection;
+    }
+    const disabled = !selection || !scmUi.blocks.length;
+    $('scm-diff-prev').disabled = disabled;
+    $('scm-diff-next').disabled = disabled;
+  }
+  function syncScmDiffSelection() {
+    const selection = scmUi.selection;
+    for (const row of document.querySelectorAll('#scm-files .scm-file, #scm-unversioned-files .scm-file')) {
+      row.classList.toggle('active', Boolean(selection) && row.dataset.path === selection.path);
+    }
+    if (scmUi.expanded) updateScmDiffHeader();
+  }
+  function applyScmDiffView() {
+    const side = scmUi.view === 'side';
+    const notice = !$('scm-diff-notice').hidden;
+    $('scm-diff-panes').hidden = notice || !side;
+    $('scm-diff-body').hidden = notice || side;
+    const mode = $('scm-diff-mode');
+    mode.textContent = t(side ? 'sideBySide' : 'unified');
+    mode.title = t('switchView');
+    $('scm-diff').style.setProperty('--sbs-size', `${scmUi.zoom}px`);
+    $('scm-diff-old-label').textContent = 'HEAD';
+    $('scm-diff-new-label').textContent = t('workingTree');
+  }
+  function toggleScmView() {
+    scmUi.view = scmUi.view === 'side' ? 'unified' : 'side';
+    localStorage.setItem('muxi.scmDiffView', scmUi.view);
+    renderScmDiff();
+  }
+  function setScmZoom(delta) {
+    scmUi.zoom = Math.min(20, Math.max(9, scmUi.zoom + delta));
+    localStorage.setItem('muxi.scmDiffZoom', String(scmUi.zoom));
+    $('scm-diff').style.setProperty('--sbs-size', `${scmUi.zoom}px`);
+    scheduleScmGutter();
+  }
+  async function loadScmDiff() {
+    const selection = scmUi.selection;
+    if (!scmUi.expanded || !selection) return;
+    const token = ++scmUi.diffToken;
+    scmUi.diffStale = false;
+    scmUi.diff = { path: selection.path, loading: true, text: '', binary: false, error: '', truncated: false };
+    scmUi.blocks = [];
+    scmUi.blockIndex = -1;
+    renderScmDiff();
+    try {
+      const result = await invoke('git_diff_full', { path: selection.path, base: 'head' });
+      if (token !== scmUi.diffToken) return;
+      scmUi.diff = {
+        path: selection.path,
+        loading: false,
+        text: String(result.text || ''),
+        binary: Boolean(result.binary),
+        error: '',
+        truncated: Boolean(result.text && result.text.length >= 2000000),
+      };
+    } catch (error) {
+      if (token !== scmUi.diffToken) return;
+      scmUi.diff = { path: selection.path, loading: false, text: '', binary: false, error: String(error), truncated: false };
+    }
+    renderScmDiff();
+  }
+  function scmDiffLineKind(line) {
+    if (line.startsWith('@@')) return 'hunk';
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('index ') || line.startsWith('new file ') || line.startsWith('deleted file ') || line.startsWith('similarity index') || line.startsWith('rename ') || line.startsWith('Binary files ')) return 'meta';
+    if (line.startsWith('+')) return 'add';
+    if (line.startsWith('-')) return 'del';
+    if (line.startsWith('\\')) return 'meta';
+    return 'ctx';
+  }
+  /// Splits a full-context unified diff into paired rows so both sides stay
+  /// aligned, and records the row index of every changed block.
+  function parseScmDiffRows(text, limit = Infinity) {
+    const rows = [];
+    const blocks = [];
+    const lines = text.split('\n');
+    const truncated = lines.length > limit;
+    let oldNo = 0, newNo = 0, inHunk = false;
+    let deletes = [], adds = [];
+    const flush = () => {
+      const count = Math.max(deletes.length, adds.length);
+      if (!count) return;
+      const start = rows.length;
+      const previous = rows[start - 1];
+      const block = {
+        start,
+        end: start + count,
+        oldStart: deletes.length ? deletes[0].no : 0,
+        oldCount: deletes.length,
+        newStart: adds.length ? adds[0].no - 1 : previous && previous.rightNo != null ? previous.rightNo : 0,
+        newCount: adds.length,
+      };
+      for (let index = 0; index < count; index++) {
+        const left = deletes[index] || null;
+        const right = adds[index] || null;
+        rows.push({
+          leftNo: left ? left.no : null,
+          left: left ? left.text : null,
+          rightNo: right ? right.no : null,
+          right: right ? right.text : null,
+          kind: left && right ? 'mod' : left ? 'del' : 'add',
+        });
+      }
+      block.end = rows.length;
+      blocks.push(block);
+      deletes = []; adds = [];
+    };
+    for (const line of lines) {
+      if (rows.length >= limit) break;
+      if (line.startsWith('diff --git ') || line.startsWith('index ') || line.startsWith('--- ') ||
+          line.startsWith('+++ ') || line.startsWith('new file ') || line.startsWith('deleted file ') ||
+          line.startsWith('old mode ') || line.startsWith('new mode ') || line.startsWith('similarity index ') ||
+          line.startsWith('rename ') || line.startsWith('Binary files ')) continue;
+      if (line.startsWith('@@')) {
+        flush();
+        const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+        if (match) { oldNo = Number(match[1]); newNo = Number(match[2]); }
+        inHunk = true;
+        continue;
+      }
+      if (!inHunk || line.startsWith('\\')) continue;
+      const marker = line[0];
+      const content = line.slice(1);
+      if (marker === ' ') {
+        flush();
+        rows.push({ leftNo: oldNo++, left: content, rightNo: newNo++, right: content, kind: 'ctx' });
+      } else if (marker === '-') {
+        deletes.push({ no: oldNo++, text: content });
+      } else if (marker === '+') {
+        adds.push({ no: newNo++, text: content });
+      }
+    }
+    flush();
+    return { rows, blocks: blocks.filter(block => block.start < limit), truncated };
+  }
+  function scmSbsRow(number, text, kind) {
+    const row = document.createElement('div');
+    row.className = `sbs-row ${kind}`;
+    const gutter = document.createElement('span');
+    gutter.className = 'sbs-no';
+    gutter.textContent = number == null ? '' : String(number);
+    const code = document.createElement('span');
+    code.className = 'sbs-code';
+    code.textContent = text == null ? '' : text;
+    row.append(gutter, code);
+    return row;
+  }
+  function renderScmDiff() {
+    const selection = scmUi.selection;
+    updateScmDiffHeader();
+    const oldPane = $('scm-diff-old');
+    const newPane = $('scm-diff-new');
+    const body = $('scm-diff-body');
+    const notice = $('scm-diff-notice');
+    oldPane.replaceChildren();
+    newPane.replaceChildren();
+    body.replaceChildren();
+    scmUi.rowElements = { old: [], new: [] };
+    $('scm-diff-summary').textContent = '';
+    const diff = scmUi.diff;
+    let message = '';
+    if (!selection || !diff || diff.path !== selection.path) message = t('diffEmpty');
+    else if (diff.loading) message = '…';
+    else if (diff.error) message = t('diffFailed');
+    else if (diff.binary) message = t('diffBinary');
+    else if (!diff.text.trim()) message = t('diffNone');
+    if (message) {
+      notice.textContent = message;
+      notice.hidden = false;
+      $('scm-diff-panes').hidden = true;
+      body.hidden = true;
+      scmUi.blocks = [];
+      $('scm-diff-gutter-track').replaceChildren();
+      updateScmDiffHeader();
+      return;
+    }
+    notice.hidden = true;
+    const parsed = parseScmDiffRows(diff.text, SCM_DIFF_MAX_LINES);
+    scmUi.blocks = parsed.blocks;
+    const shown = parsed.rows.slice(0, SCM_DIFF_MAX_LINES);
+    if (scmUi.view === 'side') {
+      const oldFragment = document.createDocumentFragment();
+      const newFragment = document.createDocumentFragment();
+      for (const row of shown) {
+        const leftKind = row.left == null ? 'blank' : row.kind === 'mod' ? 'mod' : row.kind === 'del' ? 'del' : 'ctx';
+        const rightKind = row.right == null ? 'blank' : row.kind === 'mod' ? 'mod' : row.kind === 'add' ? 'add' : 'ctx';
+        const leftRow = scmSbsRow(row.leftNo, row.left, leftKind);
+        const rightRow = scmSbsRow(row.rightNo, row.right, rightKind);
+        scmUi.rowElements.old.push(leftRow);
+        scmUi.rowElements.new.push(rightRow);
+        oldFragment.append(leftRow);
+        newFragment.append(rightRow);
+      }
+      oldPane.append(oldFragment);
+      newPane.append(newFragment);
+    } else {
+      const lines = diff.text.split('\n').slice(0, SCM_DIFF_MAX_LINES);
+      const bodyFragment = document.createDocumentFragment();
+      for (const line of lines) {
+        const row = document.createElement('div');
+        row.className = `scm-diff-line ${scmDiffLineKind(line)}`;
+        row.textContent = line === '' ? ' ' : line;
+        bodyFragment.append(row);
+      }
+      body.append(bodyFragment);
+      if (parsed.truncated || diff.truncated) {
+        body.append(scmEmpty(t('diffTruncated')));
+      }
+    }
+    $('scm-diff-summary').textContent = t(scmUi.blocks.length === 1 ? 'differenceOne' : 'differences', { count: scmUi.blocks.length });
+    applyScmDiffView();
+    renderScmGutter();
+    updateScmDiffHeader();
+    oldPane.scrollTop = 0;
+    newPane.scrollTop = 0;
+    scheduleScmGutter();
+  }
+  function jumpScmDiff(delta) {
+    if (!scmUi.blocks.length) return;
+    scmUi.blockIndex = (scmUi.blockIndex + delta + scmUi.blocks.length) % scmUi.blocks.length;
+    const block = scmUi.blocks[scmUi.blockIndex];
+    const index = Math.min(block.start, scmUi.rowElements.old.length - 1);
+    for (const [pane, rows] of [['scm-diff-old', scmUi.rowElements.old], ['scm-diff-new', scmUi.rowElements.new]]) {
+      const element = rows[index];
+      if (element) $(pane).scrollTop = Math.max(0, element.offsetTop - 56);
+    }
+    for (const rows of [scmUi.rowElements.old, scmUi.rowElements.new]) {
+      for (const row of rows) row.classList.remove('focus');
+      if (rows[index]) rows[index].classList.add('focus');
+    }
+  }
+  /// Places one action button per change block in the divider between the two
+  /// panes; hovering a button reveals the Revert action.
+  function renderScmGutter() {
+    const track = $('scm-diff-gutter-track');
+    track.replaceChildren();
+    if (!scmUi.expanded || scmUi.view !== 'side' || $('scm-diff-panes').hidden || !scmUi.blocks.length) return;
+    const fragment = document.createDocumentFragment();
+    scmUi.blocks.forEach((block, index) => {
+      const marker = document.createElement('div');
+      marker.className = 'sbs-gutter-marker';
+      marker.dataset.block = String(index);
+      const apply = document.createElement('button');
+      apply.type = 'button';
+      apply.className = 'sbs-apply';
+      apply.textContent = '»';
+      apply.setAttribute('aria-label', t('revertBlock'));
+      apply.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        revertScmBlock(index);
+      });
+      const menu = document.createElement('div');
+      menu.className = 'sbs-apply-menu';
+      menu.setAttribute('role', 'menu');
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'sbs-apply-item';
+      item.setAttribute('role', 'menuitem');
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('viewBox', '0 0 16 16');
+      icon.setAttribute('aria-hidden', 'true');
+      const iconPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      iconPath.setAttribute('d', 'M6 3 3 6l3 3M3 6h6.5a3 3 0 0 1 0 6H7');
+      icon.append(iconPath);
+      const label = document.createElement('span');
+      label.className = 'sbs-apply-label';
+      label.textContent = t('revertAction');
+      const shortcut = document.createElement('span');
+      shortcut.className = 'sbs-shortcut';
+      shortcut.textContent = 'Ctrl+Alt+R';
+      item.append(icon, label, shortcut);
+      item.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        revertScmBlock(index);
+      });
+      menu.append(item);
+      marker.append(apply, menu);
+      fragment.append(marker);
+    });
+    track.append(fragment);
+    scheduleScmGutter();
+  }
+  let scmGutterFrame = 0;
+  /// Coalesces gutter re-positioning to one layout pass per animation frame;
+  /// scroll events otherwise force a synchronous layout each time.
+  function scheduleScmGutter() {
+    if (scmGutterFrame) return;
+    scmGutterFrame = requestAnimationFrame(() => {
+      scmGutterFrame = 0;
+      layoutScmGutter();
+    });
+  }
+  function layoutScmGutter() {
+    const track = $('scm-diff-gutter-track');
+    if (!$('scm-diff-gutter') || !track.children.length) return;
+    const pane = $('scm-diff-old');
+    const rows = scmUi.rowElements.old;
+    if (!rows.length || !pane.clientHeight) return;
+    const rowHeight = rows[0].getBoundingClientRect().height;
+    if (!rowHeight) return;
+    const head = pane.offsetTop;
+    const top = pane.scrollTop;
+    const bottom = top + pane.clientHeight;
+    for (const marker of track.children) {
+      const block = scmUi.blocks[Number(marker.dataset.block)];
+      if (!block || block.start >= rows.length) { marker.hidden = true; continue; }
+      const start = block.start;
+      const end = Math.min(Math.max(block.end, start + 1), rows.length);
+      const center = ((start + end) / 2) * rowHeight;
+      if (center < top - rowHeight || center > bottom + rowHeight) { marker.hidden = true; continue; }
+      const markerTop = head + center - top;
+      marker.classList.toggle('flip', markerTop + 96 > head + pane.clientHeight);
+      marker.hidden = false;
+      marker.style.top = `${Math.round(markerTop)}px`;
+    }
+  }
+  async function revertScmBlock(index) {
+    const block = scmUi.blocks[index];
+    const selection = scmUi.selection;
+    if (!block || !selection || scmUi.reverting) return;
+    scmUi.blockIndex = index;
+    if (!window.confirm(t('revertBlockConfirm', { path: selection.path }))) return;
+    scmUi.reverting = true;
+    try {
+      await invoke('git_revert_block', {
+        path: selection.path,
+        oldStart: block.oldStart,
+        oldCount: block.oldCount,
+        newStart: block.newStart,
+        newCount: block.newCount,
+      });
+      notify(t('revertBlockDone'), 2600);
+      scmUi.blockIndex = -1;
+      await refreshScmState(true);
+    } catch (error) {
+      notify(String(error));
+    } finally {
+      scmUi.reverting = false;
+    }
+  }
+  async function loadScm() {
+    if (!activeProject()) {
+      scmUi.data = null;
+      state.git = { repo: false, branch: '', branches: [] };
+      state.gitChanges = null;
+      renderStatusBar();
+      renderScm();
+      return;
+    }
+    if (scmUi.loading) { scmUi.pending = true; return; }
+    scmUi.loading = true;
+    try {
+      const data = await invoke('git_overview', { mode: scmUi.graphMode });
+      scmUi.data = data;
+      state.git = {
+        repo: Boolean(data.repo),
+        branch: data.branch || '',
+        branches: (state.git && state.git.branches) || [],
+      };
+      state.gitChanges = data.repo ? {
+        repo: true,
+        files: data.files || [],
+        insertions: data.insertions || 0,
+        deletions: data.deletions || 0,
+      } : null;
+    } catch (error) {
+      console.error(error);
+      scmUi.data = null;
+      state.git = { repo: false, branch: '', branches: [] };
+      state.gitChanges = null;
+    } finally {
+      scmUi.loading = false;
+    }
+    renderStatusBar();
+    renderScm();
+    if (scmUi.pending) {
+      scmUi.pending = false;
+      loadScm();
+    }
+  }
+  function scmGroups(files) {
+    const tracked = new Map();
+    const untracked = new Map();
+    for (const file of files) {
+      const map = file.untracked ? untracked : tracked;
+      const existing = map.get(file.path);
+      if (!existing) {
+        map.set(file.path, {
+          path: file.path,
+          status: file.status,
+          untracked: Boolean(file.untracked),
+          staged: Boolean(file.staged),
+          // Newly added files can be rolled back to the untracked list.
+          added: file.status === 'A',
+        });
+      } else {
+        existing.staged = existing.staged || Boolean(file.staged);
+        existing.added = existing.added || file.status === 'A';
+        if (!file.staged) existing.status = file.status;
+      }
+    }
+    const sort = (a, b) => a.path.localeCompare(b.path);
+    return {
+      changes: [...tracked.values()].sort(sort),
+      unversioned: [...untracked.values()].sort(sort),
+    };
+  }
+  function reconcileScmIncluded(groups) {
+    const tracked = new Set(groups.changes.map(file => file.path));
+    const all = new Set([...tracked, ...groups.unversioned.map(file => file.path)]);
+    for (const path of [...scmUi.included]) if (!all.has(path)) scmUi.included.delete(path);
+    for (const path of tracked) if (!scmUi.known.has(path)) scmUi.included.add(path);
+    for (const path of [...scmUi.known]) if (!all.has(path)) scmUi.known.delete(path);
+    for (const path of all) scmUi.known.add(path);
+    scmUi.groups = groups;
+  }
+  function scmGroupFiles(kind) {
+    return kind === 'unversioned' ? scmUi.groups.unversioned : scmUi.groups.changes;
+  }
+  function setScmGroupIncluded(kind, checked) {
+    for (const file of scmGroupFiles(kind)) {
+      if (checked) scmUi.included.add(file.path);
+      else scmUi.included.delete(file.path);
+    }
+    const host = $(kind === 'unversioned' ? 'scm-unversioned-files' : 'scm-files');
+    for (const input of host.querySelectorAll('input.scm-check')) input.checked = checked;
+    updateScmGroupChecks();
+    syncScmCommitState();
+  }
+  function updateScmGroupCheck(kind) {
+    const files = scmGroupFiles(kind);
+    const input = $(kind === 'unversioned' ? 'scm-unversioned-check' : 'scm-changes-check');
+    const count = files.filter(file => scmUi.included.has(file.path)).length;
+    input.checked = files.length > 0 && count === files.length;
+    input.indeterminate = count > 0 && count < files.length;
+    input.disabled = files.length === 0;
+  }
+  function updateScmGroupChecks() {
+    updateScmGroupCheck('changes');
+    updateScmGroupCheck('unversioned');
+  }
+  function syncScmCommitState() {
+    const repo = Boolean(scmUi.data && scmUi.data.repo);
+    const amend = Boolean($('scm-amend') && $('scm-amend').checked);
+    const message = $('scm-message').value.trim();
+    const ready = repo && Boolean(message) && (amend || scmUi.included.size > 0);
+    $('scm-commit').disabled = !ready || scmUi.committing;
+  }
+  function renderScm() {
+    if (!scmUi.visible) return;
+    const data = scmUi.data;
+    const repo = Boolean(data && data.repo);
+    const groups = scmGroups(repo ? data.files || [] : []);
+    reconcileScmIncluded(groups);
+    const commits = repo ? data.commits || [] : [];
+    // The placeholder names the branch, so it is set here instead of via data-i18n.
+    $('scm-message').placeholder = t('commitMessage', { branch: data?.branch || '' });
+    $('scm-count').textContent = t(groups.changes.length === 1 ? 'fileCountOne' : 'filesCount', { count: groups.changes.length });
+    $('scm-unversioned-count').textContent = t(groups.unversioned.length === 1 ? 'fileCountOne' : 'filesCount', { count: groups.unversioned.length });
+    $('scm-unversioned-section').hidden = !repo || groups.unversioned.length === 0;
+    syncScmFill();
+    renderScmFiles($('scm-files'), groups.changes, data, 'noChanges');
+    renderScmFiles($('scm-unversioned-files'), groups.unversioned, data, 'noUnversioned');
+    renderScmGraphIfChanged(commits, data);
+    $('scm-commit-total').hidden = commits.length === 0;
+    $('scm-commit-total').textContent = String(commits.length);
+    if (scmUi.selection && !groups.changes.some(file => file.path === scmUi.selection.path)
+        && !groups.unversioned.some(file => file.path === scmUi.selection.path)) {
+      scmUi.selection = null;
+      scmUi.diff = null;
+      scmUi.diffToken++;
+    }
+    const empty = groups.changes.length + groups.unversioned.length === 0;
+    $('scm-stash').disabled = !repo || empty;
+    $('scm-new-file').disabled = !repo;
+    $('scm-discard-all').disabled = !repo || empty;
+    updateScmGroupChecks();
+    syncScmCommitState();
+    syncScmDiffSelection();
+    if (scmUi.expanded && scmUi.selection) {
+      if (scmUi.diffStale || !scmUi.diff || scmUi.diff.path !== scmUi.selection.path) loadScmDiff();
+    } else if (scmUi.expanded) renderScmDiff();
+  }
+  function scmEmpty(text) {
+    const note = document.createElement('p');
+    note.className = 'scm-empty';
+    note.textContent = text;
+    return note;
+  }
+  function scmActionButton(action, label, iconPath, handler) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'scm-file-action';
+    button.dataset.action = action;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', iconPath);
+    svg.append(path);
+    button.append(svg);
+    button.addEventListener('click', event => { event.stopPropagation(); handler(); });
+    return button;
+  }
+  async function refreshScmState(staleDiff = false) {
+    if (staleDiff) scmUi.diffStale = true;
+    await loadScm();
+  }
+  async function scmFileAction(command, args, staleDiff = false) {
+    try {
+      await invoke(command, args);
+      await refreshScmState(staleDiff);
+    } catch (error) { notify(String(error)); }
+  }
+  async function discardScmFile(file) {
+    if (!window.confirm(t('scmDiscardConfirm', { path: file.path }))) return;
+    await scmFileAction('git_discard', {
+      path: file.path,
+      untracked: Boolean(file.untracked),
+      staged: Boolean(file.staged),
+    }, true);
+  }
+  // Newly added files leave the commit selection when they become untracked,
+  // so they do not get re-staged by the next commit.
+  async function rollbackScmFile(file) {
+    if (!window.confirm(t('scmRollbackConfirm', { path: file.path }))) return;
+    try {
+      await invoke('git_rollback', { path: file.path });
+      scmUi.included.delete(file.path);
+      scmUi.known.delete(file.path);
+      await refreshScmState(true);
+    } catch (error) { notify(String(error)); }
+  }
+  function renderScmFiles(host, files, data, emptyKey) {
+    host.replaceChildren();
+    if (!data || !data.repo) {
+      if (emptyKey) host.append(scmEmpty(t(activeProject() ? 'scmNoRepo' : 'noProject')));
+      return;
+    }
+    if (!files.length) {
+      if (emptyKey) host.append(scmEmpty(t(emptyKey)));
+      return;
+    }
+    for (const file of files) {
+      const row = document.createElement('div');
+      row.className = 'scm-file';
+      row.setAttribute('role', 'listitem');
+      row.tabIndex = 0;
+      row.title = file.path;
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.className = 'scm-check';
+      check.checked = scmUi.included.has(file.path);
+      check.title = t('includeFile');
+      check.setAttribute('aria-label', t('includeFile'));
+      check.addEventListener('click', event => event.stopPropagation());
+      check.addEventListener('change', () => {
+        if (check.checked) scmUi.included.add(file.path);
+        else scmUi.included.delete(file.path);
+        updateScmGroupChecks();
+        syncScmCommitState();
+      });
+      row.append(check);
+      const status = document.createElement('span');
+      status.className = 'scm-file-status';
+      status.dataset.status = file.status;
+      status.textContent = file.status;
+      status.title = file.status;
+      row.append(status);
+      const slash = file.path.lastIndexOf('/');
+      const name = document.createElement('span');
+      name.className = 'scm-file-name';
+      name.textContent = slash === -1 ? file.path : file.path.slice(slash + 1);
+      row.append(name);
+      if (slash !== -1) {
+        const dir = document.createElement('span');
+        dir.className = 'scm-file-dir';
+        dir.textContent = file.path.slice(0, slash);
+        row.append(dir);
+      }
+      const actions = document.createElement('span');
+      actions.className = 'scm-file-actions';
+      if (file.added && !file.untracked) {
+        actions.append(scmActionButton('rollback', t('scmRollback'), 'M1 4v6h6M3.51 15a9 9 0 1 0 2.13-9.36L1 10', () => rollbackScmFile(file)));
+      }
+      actions.append(scmActionButton('discard', t('scmDiscard'), 'M4 9h11a5 5 0 0 1 0 10h-6M4 9l4-4M4 9l4 4', () => discardScmFile(file)));
+      row.append(actions);
+      row.dataset.path = file.path;
+      row.addEventListener('click', () => activateScmFile(file));
+      row.addEventListener('dblclick', () => openFile(file.path));
+      row.addEventListener('keydown', event => {
+        if (event.target !== row) return;
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          activateScmFile(file);
+        } else if (event.key === ' ') {
+          event.preventDefault();
+          check.checked = !check.checked;
+          check.dispatchEvent(new Event('change'));
+        }
+      });
+      host.append(row);
+    }
+  }
+  function buildScmRows(commits) {
+    const active = [];
+    const rows = [];
+    let maxLane = 0;
+    for (const commit of commits) {
+      const before = active.slice();
+      let lane = active.indexOf(commit.hash);
+      if (lane === -1) {
+        lane = active.indexOf(null);
+        if (lane === -1) lane = active.length;
+        active[lane] = commit.hash;
+      }
+      maxLane = Math.max(maxLane, lane);
+      const parents = commit.parents || [];
+      const targets = [];
+      for (let index = 0; index < parents.length; index++) {
+        const parent = parents[index];
+        let target = active.indexOf(parent);
+        if (target === -1) {
+          if (index === 0) {
+            target = lane;
+            active[lane] = parent;
+          } else {
+            target = active.indexOf(null);
+            if (target === -1) target = active.length;
+            active[target] = parent;
+          }
+        } else if (index === 0 && target !== lane) {
+          active[lane] = null;
+        }
+        maxLane = Math.max(maxLane, target);
+        targets.push(target);
+      }
+      if (!parents.length) active[lane] = null;
+      const verticals = [];
+      for (let index = 0; index < before.length; index++) {
+        if (before[index]) verticals.push(index);
+      }
+      rows.push({ commit, lane, incoming: before[lane] === commit.hash, verticals, targets });
+    }
+    return { rows, maxLane };
+  }
+  function scmSvgLine(svg, x1, y1, x2, y2, color) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    const bend = Math.max(4, (y2 - y1) * 0.55);
+    const curve = x1 === x2
+      ? `M${x1} ${y1} L${x2} ${y2}`
+      : `M${x1} ${y1} C${x1} ${y1 + bend} ${x2} ${y2 - bend} ${x2} ${y2}`;
+    path.setAttribute('d', curve);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', color);
+    path.setAttribute('stroke-width', '1.8');
+    path.setAttribute('stroke-linecap', 'round');
+    svg.append(path);
+  }
+  function scmRefBadge(name) {
+    const badge = document.createElement('span');
+    const label = name.startsWith('HEAD -> ') ? name.slice(8) : (name.startsWith('tag: ') ? name.slice(5) : name);
+    badge.className = 'scm-ref';
+    if (name.startsWith('HEAD')) badge.classList.add('head');
+    else if (name.startsWith('tag: ')) badge.classList.add('tag');
+    else if (name.includes('/')) badge.classList.add('remote');
+    else badge.classList.add('branch');
+    badge.textContent = label;
+    badge.title = name;
+    return badge;
+  }
+  /// The graph is rebuilt only when the commit list actually changes;
+  /// staging or saving re-runs the overview without touching HEAD.
+  function renderScmGraphIfChanged(commits, data) {
+    const key = `${scmUi.graphMode}\u0000${data?.upstream || ''}\u0000${commits
+      .map(commit => `${commit.hash}\u0001${commit.short}\u0001${commit.subject}\u0001${(commit.refs || []).join(',')}\u0001${commit.author}\u0001${commit.time}\u0001${(commit.parents || []).join(' ')}`)
+      .join('\u0002')}`;
+    if (key === scmUi.graphKey) return;
+    scmUi.graphKey = key;
+    renderScmGraph(commits, data);
+  }
+  /// "Auto" labels only the branch being graphed, like VS Code; other refs
+  /// that merely point at commits inside that history stay unlabelled. The
+  /// "All branches" range decorates every commit.
+  function scmGraphRefs(commit, data) {
+    const refs = commit.refs || [];
+    if (scmUi.graphMode === 'all') return refs;
+    const branch = data?.branch || '';
+    const upstream = data?.upstream || '';
+    return refs.filter(ref => ref.startsWith('HEAD')
+      || ref.startsWith('tag: ')
+      || (branch && (ref === branch || ref === `origin/${branch}`))
+      || (upstream && ref === upstream));
+  }
+  function renderScmGraph(commits, data) {
+    const host = $('scm-graph');
+    host.replaceChildren();
+    if (!data || !data.repo) {
+      host.append(scmEmpty(t(activeProject() ? 'scmNoRepo' : 'noProject')));
+      return;
+    }
+    if (!commits.length) {
+      host.append(scmEmpty(t('noCommits')));
+      return;
+    }
+    const { rows, maxLane } = buildScmRows(commits);
+    const width = 10 + Math.max(1, maxLane + 1) * SCM_GRAPH_STEP;
+    for (const row of rows) {
+      const commit = row.commit;
+      const item = document.createElement('div');
+      item.className = 'scm-commit-row';
+      item.setAttribute('role', 'listitem');
+      item.title = `${commit.short} ${commit.subject}`;
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('width', String(width));
+      svg.setAttribute('height', String(SCM_GRAPH_HEIGHT));
+      svg.setAttribute('viewBox', `0 0 ${width} ${SCM_GRAPH_HEIGHT}`);
+      svg.classList.add('scm-commit-graph');
+      const middle = SCM_GRAPH_HEIGHT / 2;
+      for (const lane of row.verticals) {
+        const x = scmLaneX(lane);
+        const end = lane === row.lane && row.incoming ? middle : SCM_GRAPH_HEIGHT;
+        scmSvgLine(svg, x, 0, x, end, scmLaneColor(lane));
+      }
+      for (const target of row.targets) {
+        scmSvgLine(svg, scmLaneX(row.lane), middle, scmLaneX(target), SCM_GRAPH_HEIGHT, scmLaneColor(target));
+      }
+      const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      dot.setAttribute('cx', String(scmLaneX(row.lane)));
+      dot.setAttribute('cy', String(middle));
+      dot.setAttribute('r', '3.4');
+      dot.setAttribute('fill', scmLaneColor(row.lane));
+      const hole = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      hole.setAttribute('cx', dot.getAttribute('cx'));
+      hole.setAttribute('cy', String(middle));
+      hole.setAttribute('r', '1.5');
+      hole.setAttribute('fill', '#20212d');
+      svg.append(dot, hole);
+      const main = document.createElement('div');
+      main.className = 'scm-commit-main';
+      const subjectRow = document.createElement('div');
+      subjectRow.className = 'scm-commit-subject';
+      const subject = document.createElement('span');
+      subject.textContent = commit.subject || '(no message)';
+      subjectRow.append(subject);
+      for (const ref of scmGraphRefs(commit, data).slice(0, 3)) subjectRow.append(scmRefBadge(ref));
+      const meta = document.createElement('div');
+      meta.className = 'scm-commit-meta';
+      const author = document.createElement('b');
+      author.textContent = commit.author;
+      meta.append(author, document.createTextNode(` · ${scmWhen(commit.time)}`));
+      main.append(subjectRow, meta);
+      item.append(svg, main);
+      host.append(item);
+    }
+  }
+  async function commitScm() {
+    const message = $('scm-message').value.trim();
+    if (!message) { notify(t('commitRequired')); return; }
+    if (scmUi.committing) return;
+    if (!scmUi.data || !scmUi.data.repo) return;
+    const amend = $('scm-amend').checked;
+    if (!amend && scmUi.included.size === 0) {
+      notify(t('commitNothingSelected'));
+      return;
+    }
+    scmUi.committing = true;
+    syncScmCommitState();
+    try {
+      const files = scmUi.data.files || [];
+      const included = new Set(scmUi.included);
+      for (const path of included) await invoke('git_stage', { path });
+      const stagedPaths = new Set(files.filter(file => file.staged).map(file => file.path));
+      for (const path of stagedPaths) {
+        if (!included.has(path)) await invoke('git_unstage', { path });
+      }
+      await invoke('git_commit', { message, amend });
+      $('scm-message').value = '';
+      $('scm-amend').checked = false;
+      scmUi.included.clear();
+      scmUi.known.clear();
+      scmUi.selection = null;
+      scmUi.diff = null;
+      scmUi.diffToken++;
+      notify(t(amend ? 'commitAmended' : 'commitDone'), 2600);
+      await refreshScmState();
+    } catch (error) {
+      notify(`${t('commitFailed')}: ${error}`);
+    } finally {
+      scmUi.committing = false;
+      if (scmUi.visible) syncScmCommitState();
+    }
+  }
+  async function stashScm() {
+    if (!window.confirm(t('stashConfirm'))) return;
+    try {
+      await invoke('git_stash');
+      notify(t('stashDone'), 2600);
+      scmUi.selection = null;
+      scmUi.diff = null;
+      await refreshScmState();
+    } catch (error) { notify(String(error)); }
+  }
+  async function newScmFile() {
+    if (!activeProject()) return;
+    const answer = window.prompt(t('newFilePrompt'));
+    if (answer === null) return;
+    const path = answer.trim();
+    if (!path) return;
+    try {
+      await invoke('create_file', { path });
+      await refreshScmState();
+      openFile(path);
+    } catch (error) { notify(String(error)); }
+  }
+  async function discardAllScm() {
+    if (!window.confirm(t('discardAllConfirm'))) return;
+    scmUi.selection = null;
+    scmUi.diff = null;
+    try {
+      await invoke('git_discard_all');
+      await refreshScmState();
+    } catch (error) { notify(String(error)); }
+  }
+  function toggleScmSection(bodyId, buttonId) {
+    const body = $(bodyId), button = $(buttonId);
+    const expanded = button.getAttribute('aria-expanded') !== 'false';
+    button.setAttribute('aria-expanded', String(!expanded));
+    body.hidden = expanded;
+    syncScmFill();
+  }
+  /// The sections share the panel height. The last expanded section grows to
+  /// fill the leftover space, so collapsing one list gives its room to the
+  /// section below instead of leaving a blank gap.
+  function syncScmFill() {
+    const scroll = document.querySelector('.scm-scroll');
+    if (!scroll) return;
+    let fill = null;
+    for (const section of scroll.children) {
+      if (!section.classList || !(section.classList.contains('scm-section') || section.classList.contains('scm-graph'))) continue;
+      section.classList.remove('scm-fill');
+      if (section.hidden) continue;
+      const body = section.classList.contains('scm-graph')
+        ? section.querySelector('.scm-graph-list')
+        : section.querySelector('#scm-changes-body, #scm-unversioned-body');
+      if (body && !body.hidden) fill = section;
+    }
+    if (fill) fill.classList.add('scm-fill');
+  }
+  let scmScrollLock = false;
+  function syncScmScroll(source, target) {
+    if (scmScrollLock) return;
+    scmScrollLock = true;
+    target.scrollTop = source.scrollTop;
+    scmScrollLock = false;
+    scheduleScmGutter();
+  }
+  $('scm-button').addEventListener('click', toggleScmPanel);
+  $('scm-close').addEventListener('click', hideScmPanel);
+  $('scm-refresh').addEventListener('click', () => { scmUi.diffStale = true; loadScm(); });
+  $('scm-expand').addEventListener('click', toggleScmExpanded);
+  let scmMainResizeDrag = null;
+  $('scm-main-resizer').addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !scmUi.expanded) return;
+    event.preventDefault();
+    const main = document.querySelector('.scm-main');
+    scmMainResizeDrag = { x: event.clientX, width: main.getBoundingClientRect().width };
+    $('scm-main-resizer').classList.add('dragging');
+    document.body.classList.add('scm-main-resizing');
+    try { $('scm-main-resizer').setPointerCapture(event.pointerId); } catch {}
+  });
+  $('scm-main-resizer').addEventListener('pointermove', event => {
+    if (!scmMainResizeDrag) return;
+    applyScmMainWidth(scmMainResizeDrag.width + event.clientX - scmMainResizeDrag.x);
+  });
+  function endScmMainResize(event) {
+    if (!scmMainResizeDrag) return;
+    scmMainResizeDrag = null;
+    $('scm-main-resizer').classList.remove('dragging');
+    document.body.classList.remove('scm-main-resizing');
+    try { $('scm-main-resizer').releasePointerCapture(event.pointerId); } catch {}
+    persistScmMainWidth();
+  }
+  $('scm-main-resizer').addEventListener('pointerup', endScmMainResize);
+  $('scm-main-resizer').addEventListener('pointercancel', endScmMainResize);
+  $('scm-main-resizer').addEventListener('dblclick', () => {
+    applyScmMainWidth(DEFAULT_SCM_MAIN_WIDTH);
+    persistScmMainWidth();
+  });
+  $('scm-main-resizer').addEventListener('keydown', event => {
+    if (event.key === 'ArrowLeft') { event.preventDefault(); applyScmMainWidth(scmMainWidth - 24); persistScmMainWidth(); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); applyScmMainWidth(scmMainWidth + 24); persistScmMainWidth(); }
+    else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); applyScmMainWidth(DEFAULT_SCM_MAIN_WIDTH); persistScmMainWidth(); }
+  });
+  window.addEventListener('resize', () => { if (scmUi.expanded) applyScmMainWidth(scmMainWidth); });
+  $('scm-stash').addEventListener('click', stashScm);
+  $('scm-new-file').addEventListener('click', newScmFile);
+  $('scm-discard-all').addEventListener('click', discardAllScm);
+  $('scm-changes-check').addEventListener('change', event => setScmGroupIncluded('changes', event.target.checked));
+  $('scm-unversioned-check').addEventListener('change', event => setScmGroupIncluded('unversioned', event.target.checked));
+  $('scm-changes-toggle').addEventListener('click', () => toggleScmSection('scm-changes-body', 'scm-changes-toggle'));
+  $('scm-unversioned-toggle').addEventListener('click', () => toggleScmSection('scm-unversioned-body', 'scm-unversioned-toggle'));
+  $('scm-graph-toggle').addEventListener('click', () => toggleScmSection('scm-graph', 'scm-graph-toggle'));
+  $('scm-graph-mode').value = scmUi.graphMode;
+  $('scm-graph-mode').addEventListener('change', event => {
+    scmUi.graphMode = event.target.value === 'all' ? 'all' : 'auto';
+    try { localStorage.setItem('muxi.scmGraphMode', scmUi.graphMode); } catch {}
+    scmUi.graphKey = '';
+    if (scmUi.visible) loadScm();
+  });
+  $('scm-commit-form').addEventListener('submit', event => { event.preventDefault(); commitScm(); });
+  $('scm-message').addEventListener('input', syncScmCommitState);
+  $('scm-amend').addEventListener('change', syncScmCommitState);
+  $('scm-message').addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      commitScm();
+    }
+  });
+  $('scm-diff-open').addEventListener('click', () => { if (scmUi.selection) openFile(scmUi.selection.path); });
+  $('scm-diff-close').addEventListener('click', () => {
+    scmUi.selection = null;
+    scmUi.diff = null;
+    scmUi.diffToken++;
+    syncScmDiffSelection();
+    renderScmDiff();
+  });
+  $('scm-diff-prev').addEventListener('click', () => jumpScmDiff(-1));
+  $('scm-diff-next').addEventListener('click', () => jumpScmDiff(1));
+  $('scm-diff-mode').addEventListener('click', toggleScmView);
+  $('scm-diff-zoom-out').addEventListener('click', () => setScmZoom(-1));
+  $('scm-diff-zoom-in').addEventListener('click', () => setScmZoom(1));
+  $('scm-diff-old').addEventListener('scroll', () => syncScmScroll($('scm-diff-old'), $('scm-diff-new')));
+  $('scm-diff-new').addEventListener('scroll', () => syncScmScroll($('scm-diff-new'), $('scm-diff-old')));
+  window.addEventListener('resize', () => { if (scmUi.expanded) scheduleScmGutter(); });
+  document.addEventListener('keydown', event => {
+    if (!scmUi.visible || !scmUi.expanded || !scmUi.blocks.length) return;
+    if (!event.ctrlKey || !event.altKey || event.key.toLowerCase() !== 'r') return;
+    if (document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    revertScmBlock(scmUi.blockIndex >= 0 ? scmUi.blockIndex : 0);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !scmUi.visible) return;
+    if (document.querySelector('dialog[open]')) return;
+    // The standalone window stays expanded; Escape must not blank it out.
+    if (SCM_WINDOW) return;
+    if (scmUi.expanded) { scmUi.expanded = false; applyScmExpanded(); return; }
+    hideScmPanel();
+  });
   function toggleTreeDir(path) {
     if (state.expanded.has(path)) state.expanded.delete(path);
     else state.expanded.add(path);
@@ -1773,7 +3306,8 @@
     renderConversation(data.conversation);
     if (!activeProject()) { state.tree = null; state.expanded.clear(); renderFileTree(); }
     else loadFileTree();
-    await loadGitInfo();
+    scmUi.diffStale = true;
+    await loadScm();
   }
   async function switchWorkspace(index) {
     if (index === state.active || !confirmDiscard()) return;
@@ -2248,8 +3782,13 @@
     if (!state.path || !dirty()) return true;
     const path = state.path, text = $('editor').value;
     const content = state.eol === '\r\n' ? text.replace(/\n/g, '\r\n') : text;
-    try { await invoke('save_file', { path, content }); if (state.path === path) { state.saved = text; refreshEditorStatus(); } return true; }
-    catch (error) { notify(error); return false; }
+    try {
+      await invoke('save_file', { path, content });
+      if (state.path === path) { state.saved = text; refreshEditorStatus(); }
+      if (scmUi.selection && scmUi.selection.path === path) scmUi.diffStale = true;
+      loadScm();
+      return true;
+    } catch (error) { notify(error); return false; }
   }
   function formatBuffer() {
     if (state.path === null || state.previewKind) return;
@@ -2326,6 +3865,7 @@
   $('doc-open').addEventListener('click', () => openExternally(state.docPath));
   $('format-button').addEventListener('click', formatBuffer);
   document.addEventListener('keydown', event => {
+    if (event.target?.closest?.('#terminal-panel')) return;
     if (event.ctrlKey && event.key.toLowerCase() === 'p') { event.preventDefault(); if (!$('rewind-dialog').open) openSearch(); }
     if (event.ctrlKey && event.key.toLowerCase() === 's') { event.preventDefault(); saveFile(); }
   });
@@ -2338,12 +3878,13 @@
   const MD_RENDER_MS = 32;
   const MD_ESCAPABLE = '\\`*_{}[]()#+-.!>|~';
   const MD_LANG_ALIASES = {
-    js: 'js', javascript: 'js', mjs: 'js', cjs: 'js', jsx: 'js', ts: 'js', typescript: 'js', tsx: 'js',
+    js: 'js', javascript: 'js', mjs: 'js', cjs: 'js', jsx: 'jsx', ts: 'ts', typescript: 'ts', tsx: 'tsx',
     rs: 'rust', rust: 'rust', py: 'python', python: 'python',
     sh: 'shell', bash: 'shell', zsh: 'shell', fish: 'shell', shell: 'shell',
-    golang: 'go', go: 'go', json: 'json', jsonc: 'json', toml: 'toml',
-    yaml: 'yaml', yml: 'yaml', css: 'css', scss: 'css', less: 'css', sql: 'sql',
+    golang: 'go', go: 'go', json: 'json', jsonc: 'json', json5: 'json', toml: 'toml',
+    yaml: 'yaml', yml: 'yaml', css: 'css', scss: 'scss', sass: 'scss', less: 'scss', sql: 'sql',
     html: 'html', htm: 'html', xml: 'xml', svg: 'xml', md: 'markdown', markdown: 'markdown',
+    vue: 'vue', svelte: 'svelte',
     c: 'java', h: 'java', cpp: 'java', 'c++': 'java', cc: 'java', hpp: 'java', cs: 'java', csharp: 'java',
     java: 'java', kt: 'java', kotlin: 'java',
     text: '', txt: '', plaintext: '', plain: '',
@@ -2508,6 +4049,7 @@
     const alias = MD_LANG_ALIASES[raw];
     const codeNode = document.createElement('code');
     if (alias === 'html' || alias === 'xml') codeNode.innerHTML = highlightMarkup(code);
+    else if (alias === 'vue' || alias === 'svelte') codeNode.innerHTML = highlightSfc(code);
     else if (alias === 'markdown') codeNode.innerHTML = highlightMarkdown(code);
     else if (alias && LANGS[alias]) codeNode.innerHTML = highlightGeneric(code, LANGS[alias]);
     else codeNode.textContent = code;
@@ -3313,6 +4855,10 @@
   const LANGS = {
     rust: { keywords: KEYWORDS.rust, line: ['//'], block: [['/*', '*/']] },
     js: { keywords: KEYWORDS.js, line: ['//'], block: [['/*', '*/']] },
+    ts: { keywords: KEYWORDS.js, line: ['//'], block: [['/*', '*/']] },
+    // JSX/TSX add tag and attribute names on top of the JS token set.
+    jsx: { keywords: KEYWORDS.js, line: ['//'], block: [['/*', '*/']], jsx: true },
+    tsx: { keywords: KEYWORDS.js, line: ['//'], block: [['/*', '*/']], jsx: true },
     python: { keywords: KEYWORDS.python, line: ['#'] },
     shell: { keywords: KEYWORDS.shell, line: ['#'], keyChar: '=' },
     go: { keywords: KEYWORDS.go, line: ['//'], block: [['/*', '*/']] },
@@ -3322,30 +4868,38 @@
     toml: { keywords: 'true false', line: ['#'], keyChar: '=' },
     yaml: { keywords: 'true false null yes no on off', line: ['#'], keyChar: ':' },
     css: { keywords: '', block: [['/*', '*/']], keyChar: ':' },
+    scss: { keywords: '', line: ['//'], block: [['/*', '*/']], keyChar: ':' },
   };
   for (const config of Object.values(LANGS)) config.keywords = new Set(config.keywords.split(/\s+/).filter(Boolean));
-  function escapeHtml(text) { return text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]); }
+  function escapeHtml(text) {
+    if (!/[&<>]/.test(text)) return text;
+    return text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+  }
   function span(cls, text) { return `<span class="tok-${cls}">${text}</span>`; }
   function languageFor(path) {
     const name = (path || '').split(/[\\/]/).pop().toLowerCase();
     const ext = name.includes('.') ? name.split('.').pop() : '';
     const map = {
-      rs: 'rust', js: 'js', mjs: 'js', cjs: 'js', jsx: 'js', ts: 'js', tsx: 'js', json: 'json',
-      toml: 'toml', yaml: 'yaml', yml: 'yaml', css: 'css', scss: 'css', less: 'css', sql: 'sql',
+      rs: 'rust', js: 'js', mjs: 'js', cjs: 'js', jsx: 'jsx', ts: 'ts', tsx: 'tsx',
+      json: 'json', jsonc: 'json', json5: 'json',
+      toml: 'toml', yaml: 'yaml', yml: 'yaml', css: 'css', scss: 'scss', sass: 'scss', less: 'scss', sql: 'sql',
       html: 'html', htm: 'html', xml: 'xml', svg: 'xml', md: 'markdown', markdown: 'markdown',
+      vue: 'vue', svelte: 'svelte',
       py: 'python', pyw: 'python', go: 'go', sh: 'shell', bash: 'shell', zsh: 'shell', fish: 'shell',
       c: 'java', h: 'java', cpp: 'java', cc: 'java', hpp: 'java', java: 'java', cs: 'java', kt: 'java',
     };
     if (name === 'dockerfile' || name === 'makefile' || name === '.gitignore' || name === '.editorconfig') return 'shell';
     return map[ext] || null;
   }
-  const LANG_LABELS = { rust: 'RUST', js: 'JAVASCRIPT', json: 'JSON', toml: 'TOML', yaml: 'YAML', css: 'CSS', sql: 'SQL', python: 'PYTHON', go: 'GO', shell: 'SHELL', java: 'JAVA', html: 'HTML', xml: 'XML', markdown: 'MARKDOWN' };
+  const LANG_LABELS = { rust: 'RUST', js: 'JAVASCRIPT', ts: 'TYPESCRIPT', jsx: 'JSX', tsx: 'TSX', json: 'JSON', toml: 'TOML', yaml: 'YAML', css: 'CSS', scss: 'SCSS', sql: 'SQL', python: 'PYTHON', go: 'GO', shell: 'SHELL', java: 'JAVA', html: 'HTML', xml: 'XML', markdown: 'MARKDOWN', vue: 'VUE', svelte: 'SVELTE' };
   function displayLanguage(path) {
     const lang = languageFor(path);
     return lang ? (LANG_LABELS[lang] || lang.toUpperCase()) : t('plainText');
   }
   // --- Code formatting -----------------------------------------------------
-  const FORMAT_LANGS = new Set(['rust', 'js', 'json', 'css', 'go', 'java']);
+  // JSX/TSX stay out: the brace indenter has no notion of tag nesting and
+  // would flatten multi-line JSX, so those files report "unsupported" instead.
+  const FORMAT_LANGS = new Set(['rust', 'js', 'ts', 'json', 'css', 'scss', 'go', 'java']);
   function rustCharLiteralLength(code, i) {
     let j = i + 1;
     if (code[j] === '\\') {
@@ -3362,6 +4916,7 @@
   }
   function scanBraceLines(code, lang) {
     const lines = code.split('\n');
+    const jsish = lang === 'js' || lang === 'ts' || lang === 'jsx' || lang === 'tsx';
     const protectedLines = new Array(lines.length).fill(false);
     const lineLevels = new Array(lines.length).fill(null);
     const hadContent = new Array(lines.length).fill(false);
@@ -3451,9 +5006,9 @@
         continue;
       }
       if (lang !== 'json' && c === '/' && code[i + 1] === '*') { mode = 'block'; i++; continue; }
-      if (lang === 'js' && c === '/' && regexAllowedAt(i)) { mode = 'regex'; regexClass = false; continue; }
+      if (jsish && c === '/' && regexAllowedAt(i)) { mode = 'regex'; regexClass = false; continue; }
       if (c === '"' || (c === "'" && lang !== 'rust')) { mode = 'string'; quote = c; continue; }
-      if (c === '`' && lang === 'js') { mode = 'string'; quote = c; continue; }
+      if (c === '`' && jsish) { mode = 'string'; quote = c; continue; }
       if (c === "'" && lang === 'rust') {
         const length = rustCharLiteralLength(code, i);
         if (length) i += length - 1;
@@ -3473,7 +5028,7 @@
   }
   function indentUnitFor(lang) {
     if (lang === 'go') return '\t';
-    return lang === 'js' || lang === 'json' || lang === 'css' ? '  ' : '    ';
+    return ['js', 'ts', 'jsx', 'tsx', 'json', 'css', 'scss'].includes(lang) ? '  ' : '    ';
   }
   function formatText(text, path) {
     const lang = languageFor(path);
@@ -3490,40 +5045,135 @@
     }
     return out.join('\n');
   }
+  // Char-code predicates: the old per-character regex tests (`/[A-Za-z_$]/`,
+  // `/[0-9]/`) dominated the highlight time on large files.
+  const isIdStartCode = d => (d >= 65 && d <= 90) || (d >= 97 && d <= 122) || d === 95 || d === 36;
+  const isIdCode = d => isIdStartCode(d) || (d >= 48 && d <= 57);
   function highlightGeneric(code, config) {
     let out = '', i = 0;
     const n = code.length;
-    const isIdStart = c => /[A-Za-z_$]/.test(c);
-    const isId = c => /[A-Za-z0-9_$]/.test(c);
+    const lineComments = config.line || [];
+    const blocks = config.block || [];
+    const lineMask = new Uint8Array(128);
+    for (const prefix of lineComments) {
+      const head = prefix.charCodeAt(0);
+      if (head < 128) lineMask[head] = 1;
+    }
+    const blockMask = new Uint8Array(128);
+    for (const block of blocks) {
+      const head = block[0].charCodeAt(0);
+      if (head < 128) blockMask[head] = 1;
+    }
+    const jsx = config.jsx === true;
+    let inTag = false, tagDepth = 0;
+    // A '<' only starts JSX where an expression can begin (after `(`, `=`,
+    // `return`, another tag's `>`, ...); comparisons like `a < b` must stay
+    // plain punctuation.
+    const jsxTagStart = index => {
+      const next = code.charCodeAt(index + 1);
+      if (!(next === 62 || next === 47 || isIdStartCode(next))) return false;
+      let p = index - 1;
+      while (p >= 0 && (code[p] === ' ' || code[p] === '\t' || code[p] === '\n' || code[p] === '\r')) p--;
+      if (p < 0) return true;
+      if ('([{=,>?:;&|'.includes(code[p])) return true;
+      if (!isIdCode(code.charCodeAt(p))) return false;
+      let q = p;
+      while (q >= 0 && isIdCode(code.charCodeAt(q))) q--;
+      const word = code.slice(q + 1, p + 1);
+      return word === 'return' || word === 'yield' || word === 'await' || word === 'case' || word === 'default';
+    };
     while (i < n) {
       const c = code[i];
-      const lineComment = config.line && config.line.find(prefix => code.startsWith(prefix, i));
-      if (lineComment) { let end = code.indexOf('\n', i); if (end < 0) end = n; out += span('com', escapeHtml(code.slice(i, end))); i = end; continue; }
-      if (config.block) {
-        const block = config.block.find(([open]) => code.startsWith(open, i));
-        if (block) { let end = code.indexOf(block[1], i + block[0].length); end = end < 0 ? n : end + block[1].length; out += span('com', escapeHtml(code.slice(i, end))); i = end; continue; }
+      const d = code.charCodeAt(i);
+      if (d < 128 && lineMask[d]) {
+        const lineComment = lineComments.find(prefix => code.startsWith(prefix, i));
+        if (lineComment) {
+          let end = code.indexOf('\n', i);
+          if (end < 0) end = n;
+          out += span('com', escapeHtml(code.slice(i, end)));
+          i = end;
+          continue;
+        }
+      }
+      if (d < 128 && blockMask[d]) {
+        const block = blocks.find(([open]) => code.startsWith(open, i));
+        if (block) {
+          let end = code.indexOf(block[1], i + block[0].length);
+          end = end < 0 ? n : end + block[1].length;
+          out += span('com', escapeHtml(code.slice(i, end)));
+          i = end;
+          continue;
+        }
       }
       if (c === '"' || c === "'" || c === '`') {
         let j = i + 1;
-        while (j < n) { if (code[j] === '\\') { j += 2; continue; } if (code[j] === c) { j++; break; } if (code[j] === '\n' && c !== '`') break; j++; }
-        let k = j; while (k < n && (code[k] === ' ' || code[k] === '\t')) k++;
+        while (j < n) {
+          if (code[j] === '\\') { j += 2; continue; }
+          if (code[j] === c) { j++; break; }
+          if (code[j] === '\n' && c !== '`') break;
+          j++;
+        }
+        let k = j;
+        while (k < n && (code.charCodeAt(k) === 32 || code.charCodeAt(k) === 9)) k++;
         const isKey = config.keyChar && code[k] === config.keyChar;
-        out += span(isKey ? 'key' : 'str', escapeHtml(code.slice(i, j))); i = j; continue;
+        out += span(isKey ? 'key' : 'str', escapeHtml(code.slice(i, j)));
+        i = j;
+        continue;
       }
-      if (/[0-9]/.test(c)) { let j = i; while (j < n && /[0-9a-fA-FxX._]/.test(code[j])) j++; out += span('num', code.slice(i, j)); i = j; continue; }
-      if (isIdStart(c)) {
-        let j = i; while (j < n && isId(code[j])) j++;
+      if (jsx && !inTag && c === '<' && jsxTagStart(i)) {
+        out += '&lt;';
+        inTag = true;
+        tagDepth = 0;
+        i++;
+        continue;
+      }
+      if (inTag) {
+        if (c === '{') { tagDepth++; out += '{'; i++; continue; }
+        if (c === '}' && tagDepth > 0) { tagDepth--; out += '}'; i++; continue; }
+        if (c === '>' && tagDepth === 0) { out += '&gt;'; inTag = false; i++; continue; }
+      }
+      if (d >= 48 && d <= 57) {
+        let j = i;
+        while (j < n) {
+          const value = code.charCodeAt(j);
+          if (!((value >= 48 && value <= 57) || (value >= 97 && value <= 102) || (value >= 65 && value <= 70) ||
+                value === 120 || value === 88 || value === 46 || value === 95)) break;
+          j++;
+        }
+        out += span('num', code.slice(i, j));
+        i = j;
+        continue;
+      }
+      if (isIdStartCode(d)) {
+        let j = i;
+        while (j < n && isIdCode(code.charCodeAt(j))) j++;
         const word = code.slice(i, j);
-        let k = j; while (k < n && (code[k] === ' ' || code[k] === '\t')) k++;
+        let k = j;
+        while (k < n && (code.charCodeAt(k) === 32 || code.charCodeAt(k) === 9)) k++;
         let cls = '';
-        if (config.keywords.has(word)) cls = 'kw';
-        else if (config.keyChar && code[k] === config.keyChar) cls = 'key';
-        else if (code[j] === '(') cls = 'fn';
-        else if (/^[A-Z]/.test(word)) cls = 'type';
+        if (inTag && tagDepth === 0) {
+          let p = i - 1;
+          while (p >= 0 && (code[p] === ' ' || code[p] === '\t')) p--;
+          const opens = p >= 0 && code[p] === '<';
+          const closes = p >= 1 && code[p] === '/' && code[p - 1] === '<';
+          if (opens || closes) cls = 'kw';
+          else if (code[k] === '=') cls = 'key';
+          else if (d >= 65 && d <= 90) cls = 'type';
+        } else {
+          if (config.keywords.has(word)) cls = 'kw';
+          else if (config.keyChar && code[k] === config.keyChar) cls = 'key';
+          else if (code[j] === '(') cls = 'fn';
+          else if (d >= 65 && d <= 90) cls = 'type';
+        }
         out += cls ? span(cls, word) : escapeHtml(word);
-        i = j; continue;
+        i = j;
+        continue;
       }
-      out += escapeHtml(c); i++;
+      if (c === '&') out += '&amp;';
+      else if (c === '<') out += '&lt;';
+      else if (c === '>') out += '&gt;';
+      else out += c;
+      i++;
     }
     return out;
   }
@@ -3532,10 +5182,73 @@
     const hold = (cls, text) => { parts.push(span(cls, text)); return `\u0000${parts.length - 1}\u0000`; };
     let text = escapeHtml(code);
     text = text.replace(/<!--[\s\S]*?-->/g, m => hold('com', m));
+    // `{{ expression }}` is the Vue template interpolation; colouring it here
+    // keeps markup highlighting usable for .vue templates.
+    text = text.replace(/\{\{[\s\S]*?\}\}/g, m => hold('num', m));
     text = text.replace(/(&lt;\/?)([A-Za-z][\w:-]*)/g, (m, open, tag) => open + hold('kw', tag));
     text = text.replace(/("[^"\n]*"|'[^'\n]*')/g, m => hold('str', m));
     text = text.replace(/([\w:-]+)=/g, (m, name) => hold('key', name) + '=');
     return text.replace(/\u0000(\d+)\u0000/g, (m, index) => parts[Number(index)]);
+  }
+  // Vue/Svelte single-file components mix template markup with script and
+  // style blocks, so each top-level block is painted with the language it
+  // actually contains instead of treating the whole file as markup.
+  function sfcTagEnd(code, start) {
+    let quote = '';
+    for (let i = start; i < code.length; i++) {
+      const c = code[i];
+      if (quote) { if (c === quote) quote = ''; continue; }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === '>') return i + 1;
+    }
+    return code.length;
+  }
+  function highlightSfc(code) {
+    const token = /<!--|<(template|script|style)(?=[\s>/])/gi;
+    let out = '', i = 0;
+    const n = code.length;
+    while (i < n) {
+      token.lastIndex = i;
+      const found = token.exec(code);
+      if (!found) { out += highlightMarkup(code.slice(i)); break; }
+      out += highlightMarkup(code.slice(i, found.index));
+      if (found[0] === '<!--') {
+        const end = code.indexOf('-->', found.index + 4);
+        const stop = end < 0 ? n : end + 3;
+        out += highlightMarkup(code.slice(found.index, stop));
+        i = stop;
+        continue;
+      }
+      const tag = found[1].toLowerCase();
+      const openEnd = sfcTagEnd(code, found.index);
+      out += highlightMarkup(code.slice(found.index, openEnd));
+      if (code[openEnd - 2] === '/') { i = openEnd; continue; }
+      let innerEnd = n, closeEnd = n;
+      if (tag === 'template') {
+        // Vue allows nested <template v-if> blocks, so the outer block only
+        // ends when its own depth returns to zero.
+        let depth = 1;
+        const scan = /<(\/?)template(?=[\s>])/gi;
+        scan.lastIndex = openEnd;
+        let match;
+        while ((match = scan.exec(code))) {
+          if (match[1]) {
+            if (--depth === 0) { innerEnd = match.index; closeEnd = sfcTagEnd(code, match.index); break; }
+          } else depth++;
+        }
+      } else {
+        const close = new RegExp('</' + tag + '(?=[\\s>])', 'i');
+        const match = close.exec(code.slice(openEnd));
+        if (match) { innerEnd = openEnd + match.index; closeEnd = sfcTagEnd(code, innerEnd); }
+      }
+      const inner = code.slice(openEnd, innerEnd);
+      if (tag === 'script') out += highlightGeneric(inner, LANGS.jsx);
+      else if (tag === 'style') out += highlightGeneric(inner, LANGS.scss);
+      else out += highlightMarkup(inner);
+      if (closeEnd > innerEnd) out += highlightMarkup(code.slice(innerEnd, closeEnd));
+      i = closeEnd;
+    }
+    return out;
   }
   function highlightMarkdown(code) {
     const parts = [];
@@ -3552,18 +5265,55 @@
   function renderHighlight() {
     const highlight = $('highlight');
     const code = $('editor').value;
-    if (code.length > MAX_HIGHLIGHT) { highlight.textContent = code; return; }
     const lang = languageFor(state.path);
+    // Files without token markup (and oversized buffers) are painted by the
+    // textarea itself. Mirroring the whole buffer into the highlight layer
+    // would make Chromium lay the same text out twice, which costs ~100ms
+    // per 200KB file while adding no colours.
+    const plain = code.length > MAX_HIGHLIGHT
+      || !(lang === 'html' || lang === 'xml' || lang === 'markdown' || lang === 'vue' || lang === 'svelte' || LANGS[lang]);
+    if (plain) {
+      if (highlight.textContent) highlight.textContent = '';
+      $('editor-wrap').classList.add('plain-text');
+      return;
+    }
+    $('editor-wrap').classList.remove('plain-text');
     if (lang === 'html' || lang === 'xml') { highlight.innerHTML = highlightMarkup(code); }
     else if (lang === 'markdown') { highlight.innerHTML = highlightMarkdown(code); }
-    else if (LANGS[lang]) { highlight.innerHTML = highlightGeneric(code, LANGS[lang]); }
-    else { highlight.textContent = code; }
+    else if (lang === 'vue' || lang === 'svelte') { highlight.innerHTML = highlightSfc(code); }
+    else { highlight.innerHTML = highlightGeneric(code, LANGS[lang]); }
     syncHighlightScroll();
   }
   function syncHighlightScroll() {
     const highlight = $('highlight');
     highlight.scrollTop = $('editor').scrollTop;
     highlight.scrollLeft = $('editor').scrollLeft;
+  }
+  const editorLineCache = { text: null, starts: null };
+  /// Cached newline offsets for the current buffer. Rebuilt only when the
+  /// text changes, so caret and gutter updates stay proportional to the
+  /// visible lines instead of scanning the whole file on every scroll.
+  function editorLineStarts() {
+    const text = $('editor').value;
+    if (editorLineCache.starts && editorLineCache.text === text) return editorLineCache.starts;
+    const starts = [0];
+    let index = text.indexOf('\n');
+    while (index !== -1) {
+      starts.push(index + 1);
+      index = text.indexOf('\n', index + 1);
+    }
+    editorLineCache.text = text;
+    editorLineCache.starts = starts;
+    return starts;
+  }
+  function editorLineIndex(starts, offset) {
+    let low = 0, high = starts.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (starts[mid] <= offset) low = mid;
+      else high = mid - 1;
+    }
+    return low;
   }
   function updateGutter() {
     const gutter = $('gutter'), editor = $('editor');
@@ -3572,15 +5322,13 @@
       return;
     }
     gutter.hidden = false;
-    const text = editor.value, style = getComputedStyle(editor);
+    const style = getComputedStyle(editor);
     const lineHeight = parseFloat(style.lineHeight) || 22;
     const paddingTop = parseFloat(style.paddingTop) || 24;
     const scrollTop = editor.scrollTop;
-    const caret = viCaretPos();
-    let total = 1, caretLine = 0;
-    for (let i = 0; i < text.length; i++) {
-      if (text.charCodeAt(i) === 10) { total++; if (i < caret) caretLine++; }
-    }
+    const starts = editorLineStarts();
+    const total = starts.length;
+    const caretLine = editorLineIndex(starts, viCaretPos());
     const first = Math.max(0, Math.floor((scrollTop - paddingTop) / lineHeight));
     const last = Math.min(total - 1, first + Math.ceil(editor.clientHeight / lineHeight) + 1);
     const fragment = document.createDocumentFragment();
@@ -3598,19 +5346,34 @@
   const mirror = document.createElement('pre');
   mirror.className = 'editor-mirror'; mirror.setAttribute('aria-hidden', 'true');
   $('editor-wrap').append(mirror);
+  /// Caret position without laying out the whole buffer: the line index comes
+  /// from the cached newline offsets and only the current line's prefix is
+  /// measured. The old version re-laid out every character before the caret
+  /// on each scroll and keystroke.
   function caretPoint(pos = $('editor').selectionStart) {
     const editor = $('editor'), style = getComputedStyle(editor);
-    mirror.style.font = style.font; mirror.style.letterSpacing = style.letterSpacing;
-    mirror.style.tabSize = style.tabSize; mirror.style.padding = style.padding;
-    const marker = document.createElement('span'); marker.textContent = '\u200b';
-    const filler = document.createTextNode('');
-    mirror.replaceChildren(filler, marker);
-    const baseX = marker.offsetLeft, baseY = marker.offsetTop;
-    filler.textContent = editor.value.slice(0, pos);
-    const x = parseFloat(style.paddingLeft) + (marker.offsetLeft - baseX);
-    const y = parseFloat(style.paddingTop) + (marker.offsetTop - baseY);
-    mirror.textContent = '';
-    return { x: x - editor.scrollLeft, y: y - editor.scrollTop };
+    const starts = editorLineStarts();
+    pos = Math.max(0, Math.min(pos, editor.value.length));
+    const line = editorLineIndex(starts, pos);
+    const lineHeight = parseFloat(style.lineHeight) || 22;
+    const prefix = editor.value.slice(starts[line], pos);
+    let width = 0;
+    if (prefix) {
+      mirror.style.font = style.font;
+      mirror.style.letterSpacing = style.letterSpacing;
+      mirror.style.tabSize = style.tabSize;
+      mirror.style.whiteSpace = 'pre';
+      mirror.style.padding = '0';
+      const measure = document.createElement('span');
+      measure.textContent = prefix;
+      mirror.replaceChildren(measure);
+      width = measure.getBoundingClientRect().width;
+      mirror.textContent = '';
+    }
+    return {
+      x: (parseFloat(style.paddingLeft) || 0) + width - editor.scrollLeft,
+      y: (parseFloat(style.paddingTop) || 0) + line * lineHeight - editor.scrollTop,
+    };
   }
   function suggest(prefix) {
     const lower = prefix.toLowerCase();
@@ -4322,6 +6085,8 @@
     try {
       if (!tauri?.event?.listen) throw new Error(t('cannotListen'));
       await tauri.event.listen('turn-event', handleTurn);
+      await tauri.event.listen('terminal-output', event => handleTerminalOutput(event.payload));
+      await tauri.event.listen('terminal-exit', event => handleTerminalExit(event.payload));
       const data = await invoke('bootstrap'); state.workspaces = data.workspaces || []; state.active = normalizeActive(data.active);
       state.providerText = data.provider || null; state.modelText = data.model || null; state.connectError = false;
       state.models = Array.isArray(data.models) ? data.models : [];
@@ -4338,7 +6103,7 @@
       if (state.active === null) renderFileTree(); else loadFileTree();
       renderStatusBar();
       renderTokenTotals();
-      if (state.active !== null) loadGitInfo();
+      loadScm();
     } catch (error) {
       state.connectError = true; state.providerText = null; state.modelText = null;
       $('provider').textContent = t('connectFailed'); $('model').textContent = t('checkConfig'); notify(error);
@@ -4352,9 +6117,19 @@
   state.mode = savedMode();
   try { localStorage.setItem(MODE_KEY, state.mode); } catch {}
   state.collapsed = savedCollapsed();
+  initTerminalSetting();
+  initTerminalPanel();
   applyLanguage();
   applyComposerExpanded(savedComposerExpanded());
   applySidebarWidth(savedSidebarWidth());
   applyChatWidth(savedChatWidth());
+  if (SCM_WINDOW) {
+    // Standalone commit window: only the panel is visible, so it starts shown
+    // and expanded before the first git refresh renders into it.
+    scmUi.visible = true;
+    scmUi.expanded = true;
+    $('scm-panel').hidden = false;
+    applyScmExpanded();
+  }
   initialize();
 })();

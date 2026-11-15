@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-dialog",
-  "description": "Main window folder selection only",
-  "windows": ["main"],
+  "description": "Main and standalone source-control windows",
+  "windows": ["main", "scm"],
   "permissions": ["core:event:default", "dialog:allow-open"]
 }

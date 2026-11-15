@@ -1,5 +1,6 @@
 /target/
 /desktop/src-tauri/target/
+/release/
 /.idea/
 /.vscode/
 *.log
