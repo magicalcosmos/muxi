@@ -9,7 +9,7 @@
     try { return window.__TAURI__?.window?.getCurrentWindow?.()?.label === 'scm'; } catch { return false; }
   })();
   if (SCM_WINDOW) document.body.classList.add('scm-window');
-  const state = { workspaces: [], active: null, files: [], matches: [], selectedFile: 0, path: null, saved: '', previewKind: null, dbPath: null, dbRequest: 0, sheetPath: null, sheetRequest: 0, docPath: null, docRequest: 0, imageInfo: null, dbData: null, sheetData: null, docData: null, loadingFile: 0, sending: false, reply: null, checkpoints: [], selectedCheckpoint: -1, providerText: null, modelText: null, connectError: false, mode: 'manual', collapsed: null, tree: null, expanded: new Set(), treeRequest: 0, git: { repo: false, branch: '', branches: [] }, gitError: false, gitChanges: null, conversation: { summary: '', summary_upto: 0, messages: [] }, compactingNode: null, typingNode: null, avatar: '', attachments: [], mention: null, mentionLoading: false, mentionError: null, mentionPaths: new Map(), agentName: '', agentInstructions: '', models: [], ccModels: [], agentRoutes: [], modelChoice: '', defaultModel: '', turnStarted: 0, usage: { input: 0, output: 0 }, tokenTotals: { input: 0, output: 0 }, liveTicker: null };
+  const state = { workspaces: [], active: null, files: [], matches: [], selectedFile: 0, path: null, saved: '', previewKind: null, dbPath: null, dbRequest: 0, sheetPath: null, sheetRequest: 0, docPath: null, docRequest: 0, imageInfo: null, dbData: null, sheetData: null, docData: null, loadingFile: 0, sending: false, reply: null, checkpoints: [], selectedCheckpoint: -1, providerText: null, modelText: null, connectError: false, mode: 'manual', appMode: 'programmer', collapsed: null, tree: null, expanded: new Set(), treeRequest: 0, git: { repo: false, branch: '', branches: [] }, gitError: false, gitChanges: null, conversation: { summary: '', summary_upto: 0, messages: [] }, compactingNode: null, typingNode: null, avatar: '', attachments: [], mention: null, mentionLoading: false, mentionError: null, mentionPaths: new Map(), skills: [], slash: null, mcpServers: [], agentName: '', agentInstructions: '', models: [], ccModels: [], agentRoutes: [], modelChoice: '', defaultModel: '', turnStarted: 0, usage: { input: 0, output: 0 }, tokenTotals: { input: 0, output: 0 }, liveTicker: null, toolCards: new Map(), turnAnchor: null, lastBubble: null };
   const welcomeTemplate = document.querySelector('.welcome')?.cloneNode(true) ?? null;
   // --- Internationalization -------------------------------------------------
   const STRINGS = {
@@ -78,10 +78,16 @@
       welcomeTitle: 'Hi, how can I help?', welcomeHint: 'Ask questions, explore code, or build something together.',
       inputMessage: 'Message', promptPlaceholder: 'Ask, create, or start a task. @ to attach project files.',
       sendHint: 'Enter to send · Shift+Enter for newline', sendMessage: 'Send message',
+      stopGenerating: 'Stop generating', generationStopped: 'Generation stopped.',
       attachFiles: 'Attach files', attachments: 'Attachments', removeAttachment: 'Remove attachment',
       voiceInput: 'Dictate', voiceListening: 'Listening… click to stop',
       voiceUnavailable: 'Voice input is not available in this environment.',
       voiceError: 'Voice input failed. Try again.',
+      voiceMicDenied: 'Microphone access is off. Turn on “Let desktop apps access your microphone” in Settings → Privacy & security → Microphone.',
+      voiceSpeechConsent: 'Windows speech recognition is blocked. Turn on “Use your voice for online speech recognition” in Settings → Privacy & security → Speech, then try again.',
+      voiceNoMic: 'No microphone was found.',
+      voiceLangUnsupported: 'Windows does not have speech recognition for this language. Add it under Settings → Time & language → Language & region.',
+      voiceNoSpeech: 'Didn’t catch that. Try again.',
       expandComposer: 'Expand input', collapseComposer: 'Collapse input',
       readAloud: 'Read the last reply aloud', readAloudStop: 'Stop reading',
       readAloudUnavailable: 'Read aloud is not available in this environment.',
@@ -100,10 +106,16 @@
       modeManualTitle: 'Manual mode: confirm each step before continuing.',
       modeAutoHint: 'Acts directly', modePlanHint: 'Plan only', modeManualHint: 'Confirm each step',
       modeShortcut: 'Shift+Tab switches mode',
+      appMode: 'Workspace mode', appModeTitle: 'Workspace mode: Chat = conversation only; Agent = chat that can run tasks; Programmer = full IDE.',
+      appModeChat: 'Chat', appModeAgent: 'Agent', appModeProgrammer: 'Programmer',
       compacting: 'Compressing earlier messages…',
       compacted: 'Earlier messages were compressed into a summary.',
       compactionFailed: 'Compression failed; continuing with the full history.',
       thinking: 'Thinking…',
+      toolApprove: 'Allow', toolDeny: 'Deny', toolRunning: 'Running…', toolWaiting: 'Needs approval',
+      approvalTitle: 'Approval needed', approvalLater: 'Later',
+      approvalHint: 'Muxi is in the background, so its taskbar button is flashing. Choose whether this tool may run:',
+      toolDone: 'Done', toolFailed: 'Failed', toolDenied: 'Denied', toolOutput: 'Output',
       viewSummary: 'Show summary',
       copyCode: 'Copy', codeCopied: 'Code copied',
       copyLink: 'Copy link', linkCopied: 'Link copied',
@@ -118,6 +130,8 @@
       settings: 'Settings', settingsTitle: 'Settings', settingsHint: 'Choose the language, your avatar and how the agent behaves.',
       settingsGeneral: 'General', settingsGeneralHint: 'Language, terminal and display preferences.',
       settingsAppearance: 'Appearance', settingsAppearanceHint: 'Choose the avatar shown beside your messages.',
+      startupAnimation: 'Startup animation', startupAnimationHint: 'Play the futuristic boot sequence every time the app starts.',
+      bootLoading: 'INITIALIZING CORE', bootWorkspace: 'MOUNTING WORKSPACE', bootCore: 'LINKING AI CORE', bootReady: 'SYSTEM READY',
       settingsAgents: 'Agents', settingsAgentsHint: 'Name the assistant, set its instructions and pick its model route.',
       language: 'Language', languageNote: 'The interface language changes immediately.', avatar: 'Avatar', avatarHint: 'Shown next to your messages.', avatarDefault: 'You', done: 'Done',
       openTerminal: 'Toggle terminal', terminalSetting: 'Default shell',
@@ -218,7 +232,28 @@
       forceQuitHint: 'Unsaved changes. Use :q! to close anyway.',
       unknownCommand: 'Unknown command: {command}',
       cannotListen: 'Cannot listen for Tauri events. Open this page in the desktop app.',
-      fileSeparator: ', '
+      fileSeparator: ', ',
+      settingsSkills: 'Skills', settingsSkillsHint: 'Reusable instruction packs stored in .muxi/skills.',
+      settingsMcp: 'MCP', settingsMcpHint: 'External tool servers offered to the agent.',
+      skillNew: 'New skill', refreshList: 'Refresh', skillName: 'Name', skillDescription: 'Description',
+      skillCreate: 'Create skill', skillCreated: 'Skill created',
+      skillNone: 'No skills installed yet. Create one or add a .muxi/skills/<name>/SKILL.md file.',
+      skillSourceProject: 'Project', skillSourceGlobal: 'Global', skillOpen: 'Edit', skillReveal: 'Show folder',
+      skillError: 'Cannot create the skill', skillMentions: 'Skills',
+      skillsNote: 'A project skill overrides a global one with the same name. Type / in the composer to run a skill explicitly.',
+      mcpAdd: 'Add server', mcpEditTitle: 'Edit server', mcpName: 'Name', mcpTransport: 'Transport',
+      mcpCommand: 'Command', mcpCommandHint: 'Executable started as a child process in the current project folder.',
+      mcpArgs: 'Arguments', mcpArgsHint: 'Space separated; quote arguments that contain spaces.',
+      mcpEnv: 'Environment', mcpEnvHint: 'KEY=value pairs separated by commas or new lines. Leave a value blank to keep the saved secret.',
+      mcpUrl: 'URL', mcpEnabled: 'Enabled', mcpSave: 'Save server', mcpSaved: 'MCP server saved',
+      mcpDelete: 'Delete', mcpDeleteConfirm: 'Delete MCP server "{name}"?', mcpDeleted: 'MCP server deleted',
+      mcpConnect: 'Connect', mcpDisconnect: 'Disconnect', mcpToolsLabel: 'Tools', mcpNoTools: 'This server reports no tools.',
+      mcpStatusConnected: 'Connected', mcpStatusConnecting: 'Connecting', mcpStatusFailed: 'Failed',
+      mcpStatusDisconnected: 'Disconnected', mcpStatusDisabled: 'Disabled',
+      mcpNoServers: 'No MCP servers yet. Add one to give the agent extra tools.',
+      mcpFieldsRequired: 'Name and command are required.', mcpToolCount: '{n} tools',
+      mcpNote: 'Servers run as local processes under your account. Their tools still need approval in Manual mode.',
+      mcpBadge: 'MCP', skillBadge: 'Skill'
     },
     zh: {
       workspaces: '工作区', addWorkspace: '添加工作区', workspaceList: '工作区列表',
@@ -285,10 +320,16 @@
       welcomeTitle: '你好，有什么可以帮你？', welcomeHint: '提出问题、探索代码，或一起构建新的想法。',
       inputMessage: '输入消息', promptPlaceholder: '提问、创作或开始任务。输入 @ 可附加项目文件。',
       sendHint: 'Enter 发送 · Shift + Enter 换行', sendMessage: '发送消息',
+      stopGenerating: '停止生成', generationStopped: '已停止生成。',
       attachFiles: '添加附件', attachments: '附件', removeAttachment: '移除附件',
       voiceInput: '语音输入', voiceListening: '正在聆听… 点击停止',
       voiceUnavailable: '当前环境不支持语音输入。',
       voiceError: '语音输入失败，请重试。',
+      voiceMicDenied: '麦克风权限被关闭。请在“设置 → 隐私和安全性 → 麦克风”中允许桌面应用访问麦克风。',
+      voiceSpeechConsent: 'Windows 语音识别被拒绝。请在“设置 → 隐私和安全性 → 语音”中开启“使用联机语音识别”后重试。',
+      voiceNoMic: '未检测到可用的麦克风。',
+      voiceLangUnsupported: 'Windows 未安装该语言的语音识别组件，请在“设置 → 时间和语言 → 语言和区域”中添加。',
+      voiceNoSpeech: '没有听清，请重试。',
       expandComposer: '展开输入框', collapseComposer: '收起输入框',
       readAloud: '朗读最近回复', readAloudStop: '停止朗读',
       readAloudUnavailable: '当前环境不支持朗读。',
@@ -307,10 +348,16 @@
       modeManualTitle: '手动模式：每一步都先确认再继续。',
       modeAutoHint: '直接执行', modePlanHint: '只给计划', modeManualHint: '逐步确认',
       modeShortcut: 'Shift+Tab 切换模式',
+      appMode: '工作模式', appModeTitle: '工作模式：聊天=仅对话问答；智能体=对话并执行任务；程序员=完整 IDE。',
+      appModeChat: '聊天', appModeAgent: '智能体', appModeProgrammer: '程序员',
       compacting: '正在压缩较早的对话…',
       compacted: '较早的对话已压缩为摘要。',
       compactionFailed: '压缩失败，继续使用完整历史。',
       thinking: '正在思考…',
+      toolApprove: '允许', toolDeny: '拒绝', toolRunning: '运行中…', toolWaiting: '待确认',
+      approvalTitle: '需要确认执行', approvalLater: '稍后处理',
+      approvalHint: 'Muxi 不在前台，任务栏图标已闪烁。请确认是否执行该操作：',
+      toolDone: '完成', toolFailed: '失败', toolDenied: '已拒绝', toolOutput: '输出',
       viewSummary: '查看摘要',
       copyCode: '复制', codeCopied: '已复制代码',
       copyLink: '复制链接', linkCopied: '已复制链接',
@@ -325,6 +372,8 @@
       settings: '设置', settingsTitle: '设置', settingsHint: '选择界面语言、头像和 agent 的行为。',
       settingsGeneral: '通用', settingsGeneralHint: '语言、终端与显示偏好。',
       settingsAppearance: '外观', settingsAppearanceHint: '选择显示在消息旁的头像。',
+      startupAnimation: '启动动画', startupAnimationHint: '每次启动应用时播放科技感开场动画。',
+      bootLoading: '正在初始化核心', bootWorkspace: '正在挂载工作区', bootCore: '正在连接 AI 核心', bootReady: '系统就绪',
       settingsAgents: 'Agent', settingsAgentsHint: '设置助手名称、自定义指令和模型路由。',
       language: '语言', languageNote: '界面语言会立即切换。', avatar: '头像', avatarHint: '显示在你的对话消息旁。', avatarDefault: '你', done: '完成',
       openTerminal: '打开/关闭终端', terminalSetting: '默认 Shell',
@@ -425,7 +474,28 @@
       forceQuitHint: '有未保存的更改，使用 :q! 强制关闭',
       unknownCommand: '未知命令：{command}',
       cannotListen: '无法监听 Tauri 事件，请在桌面应用中打开。',
-      fileSeparator: '、'
+      fileSeparator: '、',
+      settingsSkills: '技能', settingsSkillsHint: '存放在 .muxi/skills 里的可复用指令包。',
+      settingsMcp: 'MCP', settingsMcpHint: '提供给 AI 的外部工具服务器。',
+      skillNew: '新建技能', refreshList: '刷新', skillName: '名称', skillDescription: '描述',
+      skillCreate: '创建技能', skillCreated: '技能已创建',
+      skillNone: '还没有技能。可以新建，或添加 .muxi/skills/<名称>/SKILL.md 文件。',
+      skillSourceProject: '项目', skillSourceGlobal: '全局', skillOpen: '编辑', skillReveal: '打开目录',
+      skillError: '无法创建技能', skillMentions: '技能',
+      skillsNote: '同名时项目技能优先于全局技能。在输入框输入 / 可以显式调用技能。',
+      mcpAdd: '添加服务器', mcpEditTitle: '编辑服务器', mcpName: '名称', mcpTransport: '传输方式',
+      mcpCommand: '命令', mcpCommandHint: '在当前项目目录下作为子进程启动的可执行文件。',
+      mcpArgs: '参数', mcpArgsHint: '以空格分隔；含空格的参数请加引号。',
+      mcpEnv: '环境变量', mcpEnvHint: 'KEY=value，用逗号或换行分隔；值留空表示保留已保存的密钥。',
+      mcpUrl: '地址', mcpEnabled: '启用', mcpSave: '保存服务器', mcpSaved: 'MCP 服务器已保存',
+      mcpDelete: '删除', mcpDeleteConfirm: '删除 MCP 服务器“{name}”？', mcpDeleted: 'MCP 服务器已删除',
+      mcpConnect: '连接', mcpDisconnect: '断开', mcpToolsLabel: '工具', mcpNoTools: '该服务器没有提供工具。',
+      mcpStatusConnected: '已连接', mcpStatusConnecting: '连接中', mcpStatusFailed: '连接失败',
+      mcpStatusDisconnected: '未连接', mcpStatusDisabled: '已停用',
+      mcpNoServers: '还没有 MCP 服务器。添加后即可为 AI 提供额外工具。',
+      mcpFieldsRequired: '名称和命令为必填项。', mcpToolCount: '{n} 个工具',
+      mcpNote: '服务器以你的账户身份在本机运行；手动模式下调用其工具仍需确认。',
+      mcpBadge: 'MCP', skillBadge: '技能'
     }
   };
   const LANGUAGE_KEY = 'muxi.language';
@@ -538,6 +608,7 @@
   // name, base URL, model and auth style; keys stay in the backend and are
   // represented by `hasKey`.
   let editingRouteId = null;
+  let editingMcpId = null;
   function isRouteModel(id) {
     return typeof id === 'string' && id.startsWith('route:');
   }
@@ -692,6 +763,328 @@
       notify(error);
     }
   }
+  // --- Skills ---------------------------------------------------------------
+  function showSkillError(message) {
+    const node = $('skill-error');
+    node.textContent = message || '';
+    node.hidden = !message;
+  }
+  async function loadSkills() {
+    try {
+      const skills = await invoke('skills_list');
+      state.skills = Array.isArray(skills) ? skills : [];
+    } catch (error) {
+      state.skills = [];
+      if (!state.connectError) console.warn('skills_list failed', error);
+    }
+    renderSkills();
+  }
+  function skillItem(skill) {
+    const item = document.createElement('div');
+    item.className = 'agent-route-item';
+    const label = document.createElement('div');
+    label.className = 'agent-route-label';
+    const name = document.createElement('strong');
+    name.textContent = skill.name;
+    const detail = document.createElement('small');
+    detail.textContent = skill.description || skill.directory;
+    detail.title = skill.directory;
+    label.append(name, detail);
+    const badge = document.createElement('span');
+    badge.className = 'agent-route-badge';
+    badge.textContent = t(skill.source === 'project' ? 'skillSourceProject' : 'skillSourceGlobal');
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'agent-route-action';
+    edit.textContent = '✎';
+    edit.title = t('skillOpen');
+    edit.setAttribute('aria-label', `${t('skillOpen')}: ${skill.name}`);
+    edit.addEventListener('click', () => invoke('skills_open', { name: skill.name }).catch(notify));
+    const reveal = document.createElement('button');
+    reveal.type = 'button';
+    reveal.className = 'agent-route-action';
+    reveal.textContent = '📂';
+    reveal.title = t('skillReveal');
+    reveal.setAttribute('aria-label', `${t('skillReveal')}: ${skill.name}`);
+    reveal.addEventListener('click', () => invoke('skills_reveal', { name: skill.name }).catch(notify));
+    item.append(label, badge, edit, reveal);
+    return item;
+  }
+  function renderSkills() {
+    const host = $('skills-list');
+    if (!host) return;
+    host.replaceChildren();
+    if (!state.skills.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-result';
+      empty.textContent = t('skillNone');
+      host.append(empty);
+      return;
+    }
+    for (const skill of state.skills) host.append(skillItem(skill));
+  }
+  function hideSkillForm() {
+    $('skill-form').hidden = true;
+    $('skill-form').reset();
+    $('skill-new').hidden = false;
+    showSkillError('');
+  }
+  async function createSkill(event) {
+    event.preventDefault();
+    const name = $('skill-name').value.trim();
+    const description = $('skill-description').value.trim();
+    if (!name) { showSkillError(t('skillError')); return; }
+    showSkillError('');
+    const button = $('skill-form').querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      await invoke('skills_create', { name, description });
+      hideSkillForm();
+      await loadSkills();
+      notify(t('skillCreated'));
+    } catch (error) {
+      showSkillError(String(error));
+    } finally {
+      button.disabled = false;
+    }
+  }
+  $('skill-new').addEventListener('click', () => {
+    $('skill-form').reset();
+    showSkillError('');
+    $('skill-form').hidden = false;
+    $('skill-new').hidden = true;
+    $('skill-name').focus();
+    $('skill-form').scrollIntoView({ block: 'nearest' });
+  });
+  $('skill-cancel').addEventListener('click', hideSkillForm);
+  $('skill-form').addEventListener('submit', createSkill);
+  $('skill-refresh').addEventListener('click', () => { loadSkills(); });
+  // --- MCP servers ----------------------------------------------------------
+  const MCP_STATUS_KEYS = {
+    connected: 'mcpStatusConnected', connecting: 'mcpStatusConnecting', failed: 'mcpStatusFailed',
+    disconnected: 'mcpStatusDisconnected', disabled: 'mcpStatusDisabled'
+  };
+  function mcpStatusText(server) { return t(MCP_STATUS_KEYS[server.status] || 'mcpStatusDisconnected'); }
+  function applyMcpServers(servers) {
+    state.mcpServers = Array.isArray(servers) ? servers : [];
+    renderMcpServers();
+  }
+  async function loadMcpServers() {
+    try { applyMcpServers(await invoke('mcp_servers')); }
+    catch (error) { state.mcpServers = []; renderMcpServers(); notify(error); }
+  }
+  async function showMcpTools(server, item) {
+    const next = item.nextElementSibling;
+    if (next && next.classList.contains('mcp-tools')) { next.remove(); return; }
+    try {
+      const tools = await invoke('mcp_tools', { id: server.id });
+      const panel = document.createElement('div');
+      panel.className = 'mcp-tools';
+      if (!Array.isArray(tools) || !tools.length) {
+        panel.textContent = t('mcpNoTools');
+      } else {
+        for (const tool of tools) {
+          const row = document.createElement('div');
+          row.className = 'mcp-tool';
+          const name = document.createElement('code');
+          name.textContent = tool.name;
+          name.title = tool.name;
+          const description = document.createElement('small');
+          description.textContent = tool.description;
+          description.title = tool.description;
+          row.append(name, description);
+          panel.append(row);
+        }
+      }
+      item.after(panel);
+    } catch (error) { notify(error); }
+  }
+  function toggleMcpServer(server) {
+    const command = server.status === 'connected' || server.status === 'connecting' ? 'mcp_disconnect' : 'mcp_connect';
+    invoke(command, { id: server.id }).then(applyMcpServers).catch(notify);
+  }
+  function mcpItem(server) {
+    const item = document.createElement('div');
+    item.className = 'agent-route-item mcp-item';
+    const dot = document.createElement('span');
+    dot.className = `mcp-dot ${server.status}`;
+    dot.title = mcpStatusText(server);
+    const label = document.createElement('div');
+    label.className = 'agent-route-label';
+    const name = document.createElement('strong');
+    name.textContent = server.name;
+    const detail = document.createElement('small');
+    const parts = [mcpStatusText(server)];
+    if (server.status === 'connected') parts.push(t('mcpToolCount', { n: server.toolCount }));
+    const commandLine = server.transport === 'http' ? server.url : [server.command, ...server.args].join(' ');
+    if (commandLine) parts.push(commandLine);
+    if (server.error) parts.push(server.error);
+    detail.textContent = parts.join(' · ');
+    detail.title = detail.textContent;
+    label.append(name, detail);
+    const badge = document.createElement('span');
+    badge.className = 'agent-route-badge';
+    badge.textContent = server.transport === 'http' ? 'HTTP' : 'stdio';
+    item.append(dot, label, badge);
+    if (!server.enabled) {
+      const disabled = document.createElement('span');
+      disabled.className = 'agent-route-badge muted';
+      disabled.textContent = t('mcpStatusDisabled');
+      item.append(disabled);
+    }
+    if (server.status === 'connected') {
+      const tools = document.createElement('button');
+      tools.type = 'button';
+      tools.className = 'agent-route-action';
+      tools.textContent = '≡';
+      tools.title = t('mcpToolsLabel');
+      tools.setAttribute('aria-label', `${t('mcpToolsLabel')}: ${server.name}`);
+      tools.addEventListener('click', () => showMcpTools(server, item));
+      item.append(tools);
+    }
+    if (server.enabled) {
+      const power = document.createElement('button');
+      power.type = 'button';
+      power.className = 'agent-route-action';
+      const active = server.status === 'connected' || server.status === 'connecting';
+      power.textContent = active ? '■' : '▶';
+      power.title = active ? t('mcpDisconnect') : t('mcpConnect');
+      power.setAttribute('aria-label', `${active ? t('mcpDisconnect') : t('mcpConnect')}: ${server.name}`);
+      power.disabled = server.status === 'connecting';
+      power.addEventListener('click', () => toggleMcpServer(server));
+      item.append(power);
+    }
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'agent-route-action';
+    edit.textContent = '✎';
+    edit.title = t('mcpEditTitle');
+    edit.setAttribute('aria-label', `${t('mcpEditTitle')}: ${server.name}`);
+    edit.addEventListener('click', () => openMcpForm(server));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'agent-route-action danger';
+    remove.textContent = '×';
+    remove.title = t('mcpDelete');
+    remove.setAttribute('aria-label', `${t('mcpDelete')}: ${server.name}`);
+    remove.addEventListener('click', () => deleteMcpServer(server));
+    item.append(edit, remove);
+    return item;
+  }
+  function renderMcpServers() {
+    const host = $('mcp-list');
+    if (!host) return;
+    host.replaceChildren();
+    if (!state.mcpServers.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-result';
+      empty.textContent = t('mcpNoServers');
+      host.append(empty);
+      return;
+    }
+    for (const server of state.mcpServers) host.append(mcpItem(server));
+  }
+  function showMcpError(message) {
+    const node = $('mcp-error');
+    node.textContent = message || '';
+    node.hidden = !message;
+  }
+  function syncMcpTransport() {
+    const http = $('mcp-transport').value === 'http';
+    $('mcp-command-row').hidden = http;
+    $('mcp-args-row').hidden = http;
+    $('mcp-env-row').hidden = http;
+    $('mcp-url-row').hidden = !http;
+    $('mcp-url').required = http;
+    $('mcp-command').required = !http;
+  }
+  function openMcpForm(server = null) {
+    editingMcpId = server ? server.id : null;
+    $('mcp-id').value = server ? String(server.id) : '';
+    $('mcp-form-title').textContent = t(server ? 'mcpEditTitle' : 'mcpAdd');
+    $('mcp-name').value = server?.name || '';
+    $('mcp-transport').value = server?.transport === 'http' ? 'http' : 'stdio';
+    $('mcp-command').value = server?.command || '';
+    $('mcp-args').value = (server?.args || []).map(quoteMcpArgument).join(' ');
+    $('mcp-env').value = (server?.envKeys || []).map(key => `${key}=`).join(', ');
+    $('mcp-url').value = server?.url || '';
+    $('mcp-enabled').checked = server ? Boolean(server.enabled) : true;
+    showMcpError('');
+    $('mcp-form').hidden = false;
+    $('mcp-add').hidden = true;
+    syncMcpTransport();
+    $('mcp-name').focus();
+    $('mcp-form').scrollIntoView({ block: 'nearest' });
+  }
+  function hideMcpForm() {
+    editingMcpId = null;
+    $('mcp-form').hidden = true;
+    $('mcp-form').reset();
+    $('mcp-add').hidden = false;
+    showMcpError('');
+  }
+  // Splits on whitespace, keeping quoted arguments together.
+  function parseMcpArguments(text) {
+    const tokens = String(text || '').match(/"[^"]*"|'[^']*'|\S+/g) || [];
+    return tokens.map(token => (/^["']/.test(token) ? token.slice(1, -1) : token));
+  }
+  function quoteMcpArgument(value) {
+    const text = String(value ?? '');
+    return /\s/.test(text) ? `"${text.replace(/"/g, '')}"` : text;
+  }
+  function parseMcpPairs(text) {
+    const pairs = {};
+    for (const piece of String(text || '').split(/[\n,]+/)) {
+      const line = piece.trim();
+      if (!line) continue;
+      const index = line.indexOf('=');
+      const key = index < 0 ? line : line.slice(0, index).trim();
+      if (!key) continue;
+      pairs[key] = index < 0 ? '' : line.slice(index + 1).trim();
+    }
+    return pairs;
+  }
+  async function saveMcpServer(event) {
+    event.preventDefault();
+    const name = $('mcp-name').value.trim();
+    const transport = $('mcp-transport').value;
+    const command = $('mcp-command').value.trim();
+    const url = $('mcp-url').value.trim();
+    if (!name || (transport === 'stdio' ? !command : !url)) { showMcpError(t('mcpFieldsRequired')); return; }
+    showMcpError('');
+    const args = transport === 'stdio' ? parseMcpArguments($('mcp-args').value) : [];
+    if (args.length > 16) { showMcpError(t('mcpFieldsRequired')); return; }
+    const env = transport === 'stdio' ? parseMcpPairs($('mcp-env').value) : {};
+    const button = $('mcp-form').querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      const servers = await invoke('mcp_save_server', {
+        server: {
+          id: editingMcpId, name, transport, command,
+          args, env, url, enabled: $('mcp-enabled').checked
+        }
+      });
+      applyMcpServers(servers);
+      hideMcpForm();
+      notify(t('mcpSaved'));
+    } catch (error) {
+      showMcpError(String(error));
+    } finally {
+      button.disabled = false;
+    }
+  }
+  async function deleteMcpServer(server) {
+    if (!window.confirm(t('mcpDeleteConfirm', { name: server.name }))) return;
+    try {
+      applyMcpServers(await invoke('mcp_delete_server', { id: server.id }));
+      if (editingMcpId === server.id) hideMcpForm();
+      notify(t('mcpDeleted'));
+    } catch (error) { notify(error); }
+  }
+  $('mcp-add').addEventListener('click', () => openMcpForm());
+  $('mcp-cancel').addEventListener('click', hideMcpForm);
+  $('mcp-form').addEventListener('submit', saveMcpServer);
+  $('mcp-transport').addEventListener('change', syncMcpTransport);
   // --- Attachments ----------------------------------------------------------
   const MAX_ATTACHMENTS = 8;
   const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -918,6 +1311,120 @@
     if (event.key === 'Escape') { event.preventDefault(); closeMentionMenu(); return true; }
     return false;
   }
+  // --- / skill menu ---------------------------------------------------------
+  // A leading `/` in the composer lists installed skills; picking one leaves
+  // `/name ` at the start, which the backend expands into a skill request.
+  function caretSlash() {
+    const input = $('prompt');
+    if (!input) return null;
+    const caret = input.selectionStart ?? 0;
+    if (input.selectionEnd !== caret) return null;
+    const before = input.value.slice(0, caret);
+    if (!before.startsWith('/')) return null;
+    const token = before.slice(1);
+    if (/\s/.test(token)) return null;
+    return { start: 0, end: caret, query: token };
+  }
+  function slashMatches(query) {
+    const needle = query.trim().toLowerCase();
+    return state.skills
+      .filter(skill => !needle
+        || skill.name.includes(needle)
+        || String(skill.description || '').toLowerCase().includes(needle))
+      .slice(0, 20);
+  }
+  function renderSlashMenu() {
+    const menu = $('slash-menu');
+    const input = $('prompt');
+    if (!menu || !input) return;
+    if (!state.slash) {
+      menu.hidden = true; menu.replaceChildren();
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    const matches = slashMatches(state.slash.query);
+    state.slash.matches = matches;
+    if (!matches.length) { closeSlashMenu(); return; }
+    if (state.slash.selected >= matches.length) state.slash.selected = 0;
+    menu.hidden = false;
+    input.setAttribute('aria-controls', 'slash-menu');
+    input.setAttribute('aria-expanded', 'true');
+    menu.replaceChildren();
+    matches.forEach((skill, index) => {
+      const item = document.createElement('button');
+      item.type = 'button'; item.id = `slash-option-${index}`;
+      item.className = 'mention-item' + (index === state.slash.selected ? ' selected' : '');
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', String(index === state.slash.selected));
+      item.title = skill.description || skill.name;
+      const icon = document.createElement('span'); icon.className = 'mention-icon'; icon.textContent = '/';
+      const name = document.createElement('span'); name.className = 'mention-name'; name.textContent = skill.name;
+      const source = document.createElement('span');
+      source.className = 'mention-dir';
+      source.textContent = t(skill.source === 'project' ? 'skillSourceProject' : 'skillSourceGlobal');
+      item.append(icon, name, source);
+      item.addEventListener('mousedown', event => { event.preventDefault(); selectSlash(index); });
+      menu.append(item);
+    });
+    const selected = menu.querySelector('.mention-item.selected');
+    input.setAttribute('aria-activedescendant', selected ? selected.id : '');
+    selected?.scrollIntoView({ block: 'nearest' });
+  }
+  function updateSlashMenu() {
+    if (state.appMode === 'chat') { closeSlashMenu(); return; }
+    const context = caretSlash();
+    if (!context || !state.skills.length) { closeSlashMenu(); return; }
+    const previous = state.slash;
+    const keep = previous && previous.query === context.query;
+    state.slash = { ...context, selected: keep ? previous.selected : 0, matches: previous?.matches || [] };
+    renderSlashMenu();
+  }
+  function closeSlashMenu() {
+    state.slash = null;
+    const menu = $('slash-menu');
+    const input = $('prompt');
+    if (menu) { menu.hidden = true; menu.replaceChildren(); }
+    if (input) {
+      input.setAttribute('aria-controls', 'mention-menu');
+      if (!state.mention) input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+    }
+  }
+  function moveSlash(step) {
+    if (!state.slash?.matches?.length) return;
+    const count = state.slash.matches.length;
+    state.slash.selected = (state.slash.selected + step + count) % count;
+    renderSlashMenu();
+  }
+  function selectSlash(index) {
+    const slash = state.slash;
+    const skill = slash?.matches?.[index];
+    if (!skill) return;
+    const input = $('prompt');
+    const after = input.value.slice(slash.end).replace(/^\s+/, '');
+    const insertion = `/${skill.name} `;
+    input.value = insertion + after;
+    input.setSelectionRange(insertion.length, insertion.length);
+    closeSlashMenu();
+    input.focus();
+    autoGrowPrompt();
+  }
+  function handleSlashKey(event) {
+    if (!state.slash || event.isComposing || (event.key === 'Tab' && event.shiftKey)) return false;
+    const matches = state.slash.matches || [];
+    if (event.key === 'ArrowDown' || (event.ctrlKey && event.key.toLowerCase() === 'j')) {
+      event.preventDefault(); moveSlash(1); return true;
+    }
+    if (event.key === 'ArrowUp' || (event.ctrlKey && event.key.toLowerCase() === 'k')) {
+      event.preventDefault(); moveSlash(-1); return true;
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      if (!matches.length) return false;
+      event.preventDefault(); selectSlash(state.slash.selected); return true;
+    }
+    if (event.key === 'Escape') { event.preventDefault(); closeSlashMenu(); return true; }
+    return false;
+  }
   function attachmentPreview(attachment) {
     if (attachment.kind === 'image') {
       const img = document.createElement('img');
@@ -1022,6 +1529,32 @@
   function cycleMode(step) {
     const index = MODES.indexOf(state.mode);
     setMode(MODES[(index + step + MODES.length) % MODES.length]);
+  }
+  // --- Workspace mode ---------------------------------------------------------
+  // Chat and Agent collapse the window to a conversation-first layout; only
+  // Programmer shows the full IDE. Chat additionally tells the backend to run
+  // the turn without tools.
+  const APP_MODE_KEY = 'muxi.appMode';
+  const APP_MODES = ['chat', 'agent', 'programmer'];
+  function savedAppMode() {
+    try { const value = localStorage.getItem(APP_MODE_KEY); if (APP_MODES.includes(value)) return value; } catch {}
+    return 'programmer';
+  }
+  function applyAppMode() {
+    document.body.classList.toggle('appmode-chat', state.appMode === 'chat');
+    document.body.classList.toggle('appmode-agent', state.appMode === 'agent');
+    const select = $('app-mode-select');
+    if (select) {
+      select.value = state.appMode;
+      select.title = t('appModeTitle');
+      select.setAttribute('aria-label', t('appMode'));
+    }
+    applyPanelState();
+  }
+  function setAppMode(next) {
+    state.appMode = APP_MODES.includes(next) ? next : 'programmer';
+    try { localStorage.setItem(APP_MODE_KEY, state.appMode); } catch {}
+    applyAppMode();
   }
   // --- Model selection ------------------------------------------------------
   // The backend reads the available models from CC Switch. Only their ids and
@@ -1218,8 +1751,23 @@
     applyPanelState();
   }
   function applyPanelState() {
-    const collapsed = state.collapsed;
     const content = document.querySelector('.content');
+    if (state.appMode === 'chat' || state.appMode === 'agent') {
+      // Conversation-first modes: the chat panel fills the window and the
+      // editor, splitter and panel toggles stay out of the layout entirely.
+      // The saved programmer-mode layout is untouched and comes back on switch.
+      $('editor-panel').hidden = true;
+      $('chat-panel').hidden = false;
+      $('splitter').hidden = true;
+      content.classList.add('panel-collapsed');
+      content.style.gridTemplateColumns = 'minmax(0, 1fr)';
+      $('show-chat').hidden = true;
+      $('collapse-editor').hidden = true;
+      $('show-editor').hidden = true;
+      $('collapse-chat').hidden = true;
+      return;
+    }
+    const collapsed = state.collapsed;
     $('editor-panel').hidden = collapsed === 'editor';
     $('chat-panel').hidden = collapsed === 'chat';
     $('splitter').hidden = collapsed !== null;
@@ -1288,6 +1836,9 @@
     if (state.mention) renderMentionMenu();
     renderModelSelect();
     renderAgentRoutes();
+    renderSkills();
+    renderMcpServers();
+    if (state.slash) renderSlashMenu();
     if (!$('agent-route-form').hidden) {
       $('agent-route-form-title').textContent = t(editingRouteId ? 'routeEditTitle' : 'routeAddTitle');
       $('agent-route-key').placeholder = editingRouteId ? t('routeKeyKept') : t('routeApiKeyPlaceholder');
@@ -1320,6 +1871,7 @@
     renderWorkspaces();
     renderTokenTotals();
     applyMode();
+    applyAppMode();
     refreshUserAvatars();
     renderAttachments();
     applyAgentName();
@@ -1337,11 +1889,11 @@
   const TERMINAL_THEME = {
     background: '#ffffff', foreground: '#333541', cursor: '#6559be', cursorAccent: '#ffffff',
     selectionBackground: '#ddd8f5', selectionForeground: '#2b2d38',
-    black: '#333541', red: '#c05252', green: '#1a8f5a', yellow: '#b26a22',
-    blue: '#2563c9', magenta: '#8b5cf6', cyan: '#0f8b8d', white: '#e9eaf0',
-    brightBlack: '#8a8c9a', brightRed: '#d46a6a', brightGreen: '#2aa86f',
-    brightYellow: '#c9823c', brightBlue: '#4a7fdc', brightMagenta: '#a78bfa',
-    brightCyan: '#2aa3a5', brightWhite: '#ffffff'
+    black: '#333541', red: '#c05252', green: '#1a8f5a', yellow: '#c4711a',
+    blue: '#2563c9', magenta: '#8b5cf6', cyan: '#0f8b8d', white: '#333541',
+    brightBlack: '#333541', brightRed: '#d46a6a', brightGreen: '#2aa86f',
+    brightYellow: '#c86f12', brightBlue: '#4a7fdc', brightMagenta: '#a78bfa',
+    brightCyan: '#2aa3a5', brightWhite: '#1f2130'
   };
   const terminalSessions = new Map();
   const terminalPending = new Map();
@@ -1668,11 +2220,13 @@
     updateTerminalButton();
   }
   // --- Settings sidebar -----------------------------------------------------
-  const SETTINGS_SECTIONS = ['general', 'appearance', 'agents'];
+  const SETTINGS_SECTIONS = ['general', 'appearance', 'agents', 'skills', 'mcp'];
   let settingsSection = 'general';
   function settingsSectionText(section) {
     if (section === 'appearance') return ['settingsAppearance', 'settingsAppearanceHint'];
     if (section === 'agents') return ['settingsAgents', 'settingsAgentsHint'];
+    if (section === 'skills') return ['settingsSkills', 'settingsSkillsHint'];
+    if (section === 'mcp') return ['settingsMcp', 'settingsMcpHint'];
     return ['settingsGeneral', 'settingsGeneralHint'];
   }
   function showSettingsSection(section) {
@@ -1705,16 +2259,20 @@
   });
   $('settings-button').addEventListener('click', () => {
     $('setting-language').value = language;
+    $('setting-boot-animation').checked = savedBootAnimation();
     renderAvatarPicker();
     renderModelSelect();
     renderAgentRoutes();
     syncAgentSettings();
+    loadSkills();
+    loadMcpServers();
     showSettingsSection(settingsSection);
     if (!$('settings-dialog').open) $('settings-dialog').showModal();
   });
   $('close-settings').addEventListener('click', () => $('settings-dialog').close());
   $('done-settings').addEventListener('click', () => $('settings-dialog').close());
   $('setting-language').addEventListener('change', event => setLanguage(event.target.value));
+  $('setting-boot-animation').addEventListener('change', event => setBootAnimation(event.target.checked));
   $('setting-terminal').addEventListener('change', event => applyTerminalKind(event.target.value));
   $('setting-agent-name').addEventListener('input', event => setAgentName(event.target.value));
   $('setting-agent-instructions').addEventListener('input', event => setAgentInstructions(event.target.value));
@@ -1722,6 +2280,7 @@
   $('agent-route-cancel').addEventListener('click', hideRouteForm);
   $('agent-route-form').addEventListener('submit', saveAgentRoute);
   $('mode-select').addEventListener('change', event => setMode(event.target.value));
+  $('app-mode-select').addEventListener('change', event => setAppMode(event.target.value));
   $('model-select').addEventListener('change', event => setModelChoice(event.target.value));
   $('prompt').addEventListener('keydown', event => {
     if (event.key === 'Tab' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -3335,6 +3894,7 @@
     renderConversation(data.conversation);
     if (!activeProject()) { state.tree = null; state.expanded.clear(); renderFileTree(); }
     else loadFileTree();
+    loadSkills();
     scmUi.diffStale = true;
     await loadScm();
   }
@@ -3355,6 +3915,8 @@
     return Number.isInteger(active) && active >= 0 && active < state.workspaces.length ? active : null;
   }
   async function openSearch() {
+    // File search belongs to the IDE; conversation-first modes have no editor.
+    if (state.appMode !== 'programmer') return;
     if (!$('search-dialog').open) $('search-dialog').showModal();
     $('search-input').value = ''; $('search-input').focus();
     $('search-results').replaceChildren();
@@ -4401,6 +4963,183 @@
     bubble._body = body;
     row.append(avatar, body); $('messages').append(row); $('messages').scrollTop = $('messages').scrollHeight; return bubble;
   }
+  // --- Tool calls -----------------------------------------------------------
+  const TOOL_STATUS_LABEL = {
+    waiting: 'toolWaiting', running: 'toolRunning', done: 'toolDone',
+    failed: 'toolFailed', denied: 'toolDenied',
+  };
+  function toolDetail(tool) {
+    const input = tool && tool.input && typeof tool.input === 'object' ? tool.input : {};
+    return String(input.command ?? input.path ?? input.pattern ?? input.query ?? input.skill ?? '').trim();
+  }
+  function setToolStatus(card, status) {
+    card.row.dataset.status = status;
+    card.status.textContent = t(TOOL_STATUS_LABEL[status] || 'toolRunning');
+  }
+  function setToolOutput(card, text) {
+    const value = String(text ?? '');
+    card.output.textContent = value.length > 20000 ? value.slice(0, 20000) + '\n…' : value;
+    card.output.hidden = !value;
+  }
+  // One card per tool call. Live events and reloaded history share it, so a
+  // result updates the card its request created.
+  function createToolCard(tool, status, host = null) {
+    const id = String(tool?.id || '');
+    const existing = id ? state.toolCards.get(id) : null;
+    if (existing) return existing;
+    const row = document.createElement('div');
+    row.className = 'tool-call';
+    const head = document.createElement('div');
+    head.className = 'tool-head';
+    const dot = document.createElement('span'); dot.className = 'tool-dot';
+    const name = document.createElement('span'); name.className = 'tool-name';
+    name.textContent = String(tool?.name || 'Tool');
+    head.append(dot, name);
+    const toolName = String(tool?.name || '');
+    const badge = toolName.startsWith('mcp__') ? t('mcpBadge') : (toolName === 'Skill' ? t('skillBadge') : '');
+    if (badge) {
+      const tag = document.createElement('span'); tag.className = 'tool-badge'; tag.textContent = badge;
+      head.append(tag);
+    }
+    const detail = toolDetail(tool);
+    if (detail) {
+      const code = document.createElement('code'); code.className = 'tool-detail';
+      code.textContent = detail;
+      head.append(code);
+    }
+    const statusNode = document.createElement('span'); statusNode.className = 'tool-status';
+    head.append(statusNode);
+    const output = document.createElement('pre'); output.className = 'tool-output'; output.hidden = true;
+    const actions = document.createElement('div'); actions.className = 'tool-actions';
+    row.append(head, output, actions);
+    const card = { row, output, actions, status: statusNode };
+    setToolStatus(card, status);
+    (host || $('messages')).append(row);
+    if (id) state.toolCards.set(id, card);
+    $('messages').scrollTop = $('messages').scrollHeight;
+    return card;
+  }
+  function approveTool(card, tool, approved) {
+    card.actions.replaceChildren();
+    setToolStatus(card, approved ? 'running' : 'denied');
+    invoke('approve_tool', { toolId: String(tool.id), approved }).catch(error => notify(error));
+  }
+  function askToolApproval(card, tool) {
+    if (card.actions.childElementCount) return;
+    const allow = document.createElement('button');
+    allow.className = 'primary small';
+    allow.textContent = t('toolApprove');
+    allow.addEventListener('click', () => approveTool(card, tool, true));
+    const deny = document.createElement('button');
+    deny.className = 'outline-button';
+    deny.textContent = t('toolDeny');
+    deny.addEventListener('click', () => approveTool(card, tool, false));
+    card.actions.append(allow, deny);
+  }
+  // Popup for approvals that arrive while the app is in the background: the
+  // taskbar button flashes and this dialog offers the choice without the user
+  // hunting for the tool card in the chat.
+  function closeApprovalDialog() {
+    document.getElementById('approval-dialog')?.remove();
+  }
+  function showApprovalDialog(card, tool) {
+    closeApprovalDialog();
+    const overlay = document.createElement('div');
+    overlay.className = 'approval-overlay';
+    overlay.id = 'approval-dialog';
+    const dialog = document.createElement('div');
+    dialog.className = 'approval-dialog';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', t('approvalTitle'));
+    const title = document.createElement('h3');
+    title.textContent = t('approvalTitle');
+    const hint = document.createElement('p');
+    hint.className = 'approval-hint';
+    hint.textContent = t('approvalHint');
+    const body = document.createElement('div');
+    body.className = 'approval-body';
+    const name = document.createElement('strong');
+    name.className = 'approval-tool-name';
+    name.textContent = String(tool.name || 'Tool');
+    body.append(name);
+    const detail = toolDetail(tool);
+    if (detail) {
+      const code = document.createElement('code');
+      code.className = 'approval-command';
+      code.textContent = detail;
+      body.append(code);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'approval-actions';
+    const later = document.createElement('button');
+    later.type = 'button';
+    later.className = 'outline-button';
+    later.textContent = t('approvalLater');
+    later.addEventListener('click', closeApprovalDialog);
+    const deny = document.createElement('button');
+    deny.type = 'button';
+    deny.className = 'outline-button';
+    deny.textContent = t('toolDeny');
+    deny.addEventListener('click', () => {
+      closeApprovalDialog();
+      approveTool(card, tool, false);
+    });
+    const allow = document.createElement('button');
+    allow.type = 'button';
+    allow.className = 'primary small';
+    allow.textContent = t('toolApprove');
+    allow.addEventListener('click', () => {
+      closeApprovalDialog();
+      approveTool(card, tool, true);
+    });
+    actions.append(later, deny, allow);
+    dialog.append(title, hint, body, actions);
+    overlay.append(dialog);
+    document.body.append(overlay);
+    allow.focus();
+  }
+  // Ends the streaming bubble so text after a tool call starts a fresh one.
+  function finishReplySegment() {
+    if (!state.reply) return;
+    flushMarkdown(state.reply);
+    state.reply._body?.querySelectorAll('.message-meta.live').forEach(node => node.remove());
+    state.lastBubble = state.reply;
+    state.reply = null;
+  }
+  function parseToolBlocks(raw) {
+    if (typeof raw !== 'string' || !raw.trim()) return [];
+    try {
+      const list = JSON.parse(raw);
+      return Array.isArray(list) ? list : [];
+    } catch { return []; }
+  }
+  // Stored blocks use the provider's externally tagged shape
+  // (`{"ToolUse": {...}}`); a `type` field is accepted too.
+  function toolBlock(block, name) {
+    if (!block || typeof block !== 'object') return null;
+    if (block[name] && typeof block[name] === 'object') return block[name];
+    return block.type === (name === 'ToolUse' ? 'tool_use' : 'tool_result') ? block : null;
+  }
+  function renderStoredTools(host, raw) {
+    const pending = new Map();
+    for (const block of parseToolBlocks(raw)) {
+      const use = toolBlock(block, 'ToolUse');
+      if (use) {
+        pending.set(
+          String(use.id),
+          createToolCard({ id: use.id, name: use.name, input: use.input }, 'running', host),
+        );
+        continue;
+      }
+      const result = toolBlock(block, 'ToolResult');
+      const card = result ? pending.get(String(result.tool_use_id)) : null;
+      if (!card) continue;
+      const text = String(result.content ?? '');
+      setToolOutput(card, text);
+      setToolStatus(card, /denied/i.test(text) ? 'denied' : result.is_error ? 'failed' : 'done');
+    }
+  }
   // An assistant-shaped placeholder shown while the model is working and no
   // text has arrived yet, so a slow request never looks like a lost message.
   function showTyping() {
@@ -4455,6 +5194,7 @@
     const host = $('messages');
     host.replaceChildren();
     state.reply = null; state.compactingNode = null; state.typingNode = null;
+    state.turnAnchor = null; state.lastBubble = null; state.toolCards.clear();
     const data = conversation && Array.isArray(conversation.messages)
       ? conversation
       : { summary: '', summary_upto: 0, messages: [] };
@@ -4468,7 +5208,12 @@
         compactionNotice(t('compacted'), summary); boundary = true;
       }
       if (entry.role === 'assistant') {
-        const bubble = message('assistant', String(entry.content ?? ''), entry.id, entry.attachments);
+        const content = String(entry.content ?? '');
+        const bubble = message('assistant', content, entry.id, entry.attachments);
+        // A turn that only called tools has no text of its own; the cards
+        // below the avatar carry everything, so the empty bubble is hidden.
+        if (!content && parseToolBlocks(entry.blocks).length) bubble.hidden = true;
+        renderStoredTools(bubble._body, entry.blocks);
         const done = Number(entry.created_at) || 0;
         // Legacy rows have no timestamp; without the prompting user message
         // there is no duration to show, so those replies stay bare.
@@ -4485,12 +5230,33 @@
     host.scrollTop = host.scrollHeight;
   }
   function setSending(value) {
+    const wasSending = state.sending;
     state.sending = value;
-    $('send-button').disabled = value;
-    $('send-button').classList.toggle('loading', value);
-    $('send-button').setAttribute('aria-busy', value ? 'true' : 'false');
+    const send = $('send-button');
+    // While a turn streams the same button stops it, so it stays clickable;
+    // the arrow turns into a stop square (or a spinner once stopping).
+    if (value && !wasSending) send.dataset.stopping = '';
+    const stopping = value && send.dataset.stopping === 'true';
+    send.disabled = false;
+    send.classList.toggle('loading', value);
+    send.classList.toggle('stopping', value && !stopping);
+    const label = t(value ? 'stopGenerating' : 'sendMessage');
+    send.title = label;
+    send.setAttribute('aria-label', label);
+    send.setAttribute('aria-busy', value ? 'true' : 'false');
     $('messages').setAttribute('aria-busy', value ? 'true' : 'false');
     if (value) { showTyping(); startLiveTicker(); } else { clearTyping(); stopLiveTicker(); }
+  }
+  // A click on the send button while a turn runs asks the backend to stop.
+  async function stopTurn() {
+    if (!state.sending) return;
+    const send = $('send-button');
+    if (send.dataset.stopping === 'true') return;
+    send.dataset.stopping = 'true';
+    send.classList.remove('stopping');
+    send.classList.add('loading');
+    try { await invoke('stop_turn'); }
+    catch (error) { send.dataset.stopping = ''; send.classList.add('stopping'); notify(error); }
   }
   function handleTurn(event) {
     const payload = event.payload || {}; const type = String(payload.type || '').toLowerCase();
@@ -4521,30 +5287,71 @@
       clearTyping();
       if (!state.reply) {
         state.reply = message('assistant', '');
+        if (!state.turnAnchor) state.turnAnchor = state.reply;
+        state.lastBubble = state.reply;
         appendLiveMeta(state.reply._body, state.turnStarted || Date.now());
       }
       streamMarkdown(state.reply, (state.reply._mdText || '') + payload.text);
       $('messages').scrollTop = $('messages').scrollHeight;
     }
+    if (type === 'tool_request' && payload.tool) {
+      clearTyping();
+      finishReplySegment();
+      const card = createToolCard(payload.tool, payload.tool.requires_approval ? 'waiting' : 'running');
+      if (payload.tool.requires_approval) {
+        askToolApproval(card, payload.tool);
+        // Away from the app: flash the taskbar button and offer the choice in
+        // a popup instead of silently waiting for the chat buttons.
+        if (!document.hasFocus()) {
+          invoke('request_attention').catch(() => {});
+          showApprovalDialog(card, payload.tool);
+        }
+      }
+      else if (card.row.dataset.status !== 'running') setToolStatus(card, 'running');
+      return;
+    }
+    if (type === 'tool_result' && payload.tool) {
+      finishReplySegment();
+      closeApprovalDialog();
+      const card = createToolCard(payload.tool, payload.tool.is_error ? 'failed' : 'done');
+      card.actions.replaceChildren();
+      setToolOutput(card, payload.tool.output);
+      setToolStatus(card, payload.tool.is_error ? 'failed' : 'done');
+      $('messages').scrollTop = $('messages').scrollHeight;
+      return;
+    }
+    if (type === 'tool_denied' && payload.tool) {
+      finishReplySegment();
+      closeApprovalDialog();
+      const card = createToolCard(payload.tool, 'denied');
+      card.actions.replaceChildren();
+      setToolStatus(card, 'denied');
+      return;
+    }
     if (['error', 'failed'].includes(type)) {
+      closeApprovalDialog();
       flushMarkdown(state.reply);
       state.reply?._body?.querySelectorAll('.message-meta.live').forEach(node => node.remove());
-      notify(payload.text || t('requestFailed')); setSending(false); state.reply = null; state.turnStarted = 0;
+      notify(payload.text || t('requestFailed')); setSending(false); state.reply = null;
+      state.turnAnchor = null; state.lastBubble = null; state.turnStarted = 0;
       refreshTokenTotals();
     }
-    if (['done', 'complete', 'completed', 'turn_end', 'turn_complete', 'turn_completed', 'end', 'finished'].includes(type)) {
+    if (['done', 'complete', 'completed', 'turn_end', 'turn_complete', 'turn_completed', 'end', 'finished', 'stopped'].includes(type)) {
+      closeApprovalDialog();
+      state.compactingNode?.remove(); state.compactingNode = null;
+      if (type === 'stopped') notify(t('generationStopped'), 2500);
       const done = Date.now();
-      if (state.reply) {
-        // The backend stores the answer when the turn completes; remember its
-        // row id so the reply menu can regenerate this exact turn.
-        const messageId = Number(payload.message_id);
-        if (Number.isSafeInteger(messageId) && messageId > 0) {
-          state.reply.closest('.message').dataset.messageId = String(messageId);
-        }
-        finishReplyMeta(state.reply, done - (state.turnStarted || done), done);
+      const anchor = state.turnAnchor || state.reply;
+      const last = state.reply || state.lastBubble || anchor;
+      // The backend stores the whole turn, tools included, as one row;
+      // remember its id so the reply menu can regenerate this turn.
+      const messageId = Number(payload.message_id);
+      if (anchor && Number.isSafeInteger(messageId) && messageId > 0) {
+        anchor.closest('.message').dataset.messageId = String(messageId);
       }
+      if (last) finishReplyMeta(last, done - (state.turnStarted || done), done);
       flushMarkdown(state.reply);
-      setSending(false); state.reply = null; state.turnStarted = 0;
+      setSending(false); state.reply = null; state.turnAnchor = null; state.lastBubble = null; state.turnStarted = 0;
       refreshTokenTotals();
     }
   }
@@ -4554,15 +5361,21 @@
     const attachments = state.attachments.slice();
     if ((!prompt && !attachments.length) || state.sending) return;
     closeMentionMenu();
+    closeSlashMenu();
     const userBubble = message('user', prompt, null, attachments);
-    $('prompt').value = ''; state.reply = null; state.usage = { input: 0, output: 0 }; state.turnStarted = Date.now(); setSending(true); autoGrowPrompt();
+    $('prompt').value = ''; state.reply = null; state.turnAnchor = null; state.lastBubble = null; state.toolCards.clear(); state.usage = { input: 0, output: 0 }; state.turnStarted = Date.now(); setSending(true); autoGrowPrompt();
     try {
-      const messageId = await invoke('send_prompt', { prompt, mode: state.mode, model: state.modelChoice || null, attachments, agent: state.agentInstructions.trim() || null });
+      const messageId = await invoke('send_prompt', { prompt, mode: state.mode, appMode: state.appMode, model: state.modelChoice || null, attachments, agent: state.agentInstructions.trim() || null });
       const row = userBubble.closest('.message');
       if (row && messageId !== null && messageId !== undefined) row.dataset.messageId = String(messageId);
       state.attachments = []; state.mentionPaths.clear(); renderAttachments();
     }
     catch (error) { setSending(false); state.reply = null; state.turnStarted = 0; notify(error); }
+  });
+  $('send-button').addEventListener('click', event => {
+    if (!state.sending) return;
+    event.preventDefault();
+    stopTurn();
   });
   $('prompt').addEventListener('paste', event => {
     const clipboard = event.clipboardData;
@@ -4595,7 +5408,10 @@
   });
   // --- Composer controls ----------------------------------------------------
   const COMPOSER_EXPANDED_KEY = 'muxi.composerExpanded';
-  let dictation = null;
+  let dictation = false;
+  /// Bumped whenever a session starts or is cancelled, so a late reply from
+  /// the previous session cannot touch the composer.
+  let dictationSession = 0;
   let readAloudActive = false;
   function savedComposerExpanded() {
     try { return localStorage.getItem(COMPOSER_EXPANDED_KEY) === 'true'; } catch { return false; }
@@ -4625,6 +5441,10 @@
   }
   function updateComposerControlLabels() {
     setExpandButton($('prompt-form').classList.contains('expanded'));
+    const send = $('send-button');
+    const sendLabel = t(state.sending ? 'stopGenerating' : 'sendMessage');
+    send.title = sendLabel;
+    send.setAttribute('aria-label', sendLabel);
     const voice = $('voice-button');
     if (dictation) {
       voice.title = t('voiceListening');
@@ -4641,8 +5461,9 @@
     applyComposerExpanded(expanded);
     try { localStorage.setItem(COMPOSER_EXPANDED_KEY, String(expanded)); } catch {}
   });
-  // Voice dictation uses the WebView's speech recognition when available; the
-  // button still shows a clear message instead of failing silently elsewhere.
+  // Voice dictation runs on the Windows speech recogniser through the backend.
+  // The Web Speech API cannot work inside WebView2 — the page has no access to
+  // the browser speech service, so `SpeechRecognition` always errors out.
   function setDictationState(active) {
     const button = $('voice-button');
     button.classList.toggle('listening', active);
@@ -4650,47 +5471,54 @@
     button.title = t(active ? 'voiceListening' : 'voiceInput');
     button.setAttribute('aria-label', button.title);
   }
+  function voiceErrorMessage(code) {
+    if (code.startsWith('mic_denied')) return t('voiceMicDenied');
+    if (code.startsWith('no_microphone')) return t('voiceNoMic');
+    if (code.startsWith('unsupported_language')) return t('voiceLangUnsupported');
+    if (code.startsWith('speech_consent')) return t('voiceSpeechConsent');
+    if (code.startsWith('no_speech')) return t('voiceNoSpeech');
+    return t('voiceError');
+  }
+  function finishDictation(session) {
+    if (session !== dictationSession) return;
+    dictation = false;
+    setDictationState(false);
+    autoGrowPrompt();
+  }
   function stopDictation() {
     if (!dictation) return;
-    try { dictation.stop(); } catch { setDictationState(false); dictation = null; }
+    dictationSession += 1;
+    dictation = false;
+    setDictationState(false);
+    invoke('voice_cancel').catch(() => {});
+    autoGrowPrompt();
+    $('prompt').focus();
   }
-  function toggleDictation() {
+  async function toggleDictation() {
     if (state.sending) return;
-    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) { notify(t('voiceUnavailable')); return; }
     if (dictation) { stopDictation(); return; }
     const input = $('prompt');
     const prefix = input.value;
-    const recognition = new Recognition();
-    let finals = '';
-    recognition.lang = language === 'zh' ? 'zh-CN' : 'en-US';
-    recognition.interimResults = true;
-    recognition.continuous = false;
-    const finish = () => {
-      dictation = null;
-      setDictationState(false);
-      autoGrowPrompt();
-    };
-    recognition.onstart = () => setDictationState(true);
-    recognition.onresult = event => {
-      let interim = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const result = event.results[i];
-        if (result.isFinal) finals += result[0].transcript;
-        else interim += result[0].transcript;
-      }
+    const session = ++dictationSession;
+    dictation = true;
+    setDictationState(true);
+    input.focus();
+    try {
+      const text = String((await invoke('voice_listen', { lang: language })) ?? '').trim();
+      if (session !== dictationSession) return;
+      if (!text) { notify(t('voiceNoSpeech')); return; }
       const separator = prefix && !/\s$/.test(prefix) ? ' ' : '';
-      input.value = `${prefix}${separator}${(finals + interim).trim()}`;
+      input.value = `${prefix}${separator}${text}`;
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.focus();
-    };
-    recognition.onerror = event => {
-      finish();
-      if (event.error !== 'aborted' && event.error !== 'no-speech') notify(t('voiceError'));
-    };
-    recognition.onend = finish;
-    dictation = recognition;
-    try { recognition.start(); } catch { finish(); notify(t('voiceUnavailable')); }
+    } catch (error) {
+      if (session !== dictationSession) return;
+      const code = String(error?.message ?? error);
+      console.warn('voice input failed:', code);
+      if (!code.startsWith('cancelled')) notify(voiceErrorMessage(code), 9000);
+    } finally {
+      finishDictation(session);
+      if (session === dictationSession) input.focus();
+    }
   }
   $('voice-button').addEventListener('click', toggleDictation);
   // Read the latest assistant reply with the system speech synthesiser.
@@ -4718,15 +5546,25 @@
     synth.speak(utterance);
   }
   $('read-aloud').addEventListener('click', toggleReadAloud);
-  $('prompt').addEventListener('input', event => { autoGrowPrompt(); if (!event.isComposing) updateMentionMenu(); });
-  $('prompt').addEventListener('click', updateMentionMenu);
+  function updateComposerMenus() {
+    updateSlashMenu();
+    if (state.slash) { closeMentionMenu(); renderSlashMenu(); }
+    else updateMentionMenu();
+  }
+  $('prompt').addEventListener('input', event => { autoGrowPrompt(); if (!event.isComposing) updateComposerMenus(); });
+  $('prompt').addEventListener('click', updateComposerMenus);
   $('prompt').addEventListener('keyup', event => {
-    if (!event.isComposing && !['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) updateMentionMenu();
+    if (!event.isComposing && !['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) updateComposerMenus();
   });
   $('prompt').addEventListener('blur', () => {
-    setTimeout(() => { if (document.activeElement !== $('prompt')) closeMentionMenu(); }, 120);
+    setTimeout(() => {
+      if (document.activeElement === $('prompt')) return;
+      closeSlashMenu();
+      closeMentionMenu();
+    }, 120);
   });
   $('prompt').addEventListener('keydown', event => {
+    if (handleSlashKey(event)) return;
     if (handleMentionKey(event)) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('prompt-form').requestSubmit(); }
   });
@@ -4803,7 +5641,7 @@
     if (state.sending) { notify(t('waitRegenerate')); return; }
     const later = [];
     for (let node = row.nextElementSibling; node; node = node.nextElementSibling) {
-      if (node.classList?.contains('message') || node.classList?.contains('conversation-notice')) later.push(node);
+      if (node.classList?.contains('message') || node.classList?.contains('conversation-notice') || node.classList?.contains('tool-call')) later.push(node);
     }
     // Replacing an older answer also drops every turn after it; only that case
     // needs confirmation, because a plain regenerate is an expected edit.
@@ -4811,7 +5649,8 @@
     later.forEach(node => node.remove());
     row.remove();
     const target = Number.isSafeInteger(messageId) && messageId > 0 ? messageId : 0;
-    state.reply = null; state.usage = { input: 0, output: 0 }; state.turnStarted = Date.now();
+    state.reply = null; state.turnAnchor = null; state.lastBubble = null; state.toolCards.clear();
+    state.usage = { input: 0, output: 0 }; state.turnStarted = Date.now();
     setSending(true);
     try {
       // The backend reuses the prompt that produced this answer and stores a
@@ -4819,6 +5658,7 @@
       await invoke('send_prompt', {
         prompt: '',
         mode: state.mode,
+        appMode: state.appMode,
         model: state.modelChoice || null,
         attachments: [],
         agent: state.agentInstructions.trim() || null,
@@ -5318,10 +6158,29 @@
     else { highlight.innerHTML = highlightGeneric(code, LANGS[lang]); }
     syncHighlightScroll();
   }
+  // Textareas reserve layout space for their scrollbars, so their scrollable
+  // range is larger than the highlight layer's. Near the end of a file with
+  // long lines the mirror would clamp a few pixels short and the painted text
+  // would drift behind the caret. Match the textarea's scrollbar gutters so
+  // both layers can reach the same scroll offsets.
+  const highlightGutter = { x: -1, y: -1 };
   function syncHighlightScroll() {
-    const highlight = $('highlight');
-    highlight.scrollTop = $('editor').scrollTop;
-    highlight.scrollLeft = $('editor').scrollLeft;
+    const editor = $('editor'), highlight = $('highlight');
+    const gutterX = editor.offsetWidth - editor.clientWidth;
+    const gutterY = editor.offsetHeight - editor.clientHeight;
+    if (gutterX !== highlightGutter.x || gutterY !== highlightGutter.y) {
+      const style = getComputedStyle(editor);
+      highlight.style.paddingRight = `${(parseFloat(style.paddingRight) || 0) + gutterX}px`;
+      highlight.style.paddingBottom = `${(parseFloat(style.paddingBottom) || 0) + gutterY}px`;
+      highlightGutter.x = gutterX; highlightGutter.y = gutterY;
+    }
+    highlight.scrollTop = editor.scrollTop;
+    highlight.scrollLeft = editor.scrollLeft;
+  }
+  if (typeof ResizeObserver === 'function') {
+    // The textarea's scrollbar gutters change when the editor, terminal or AI
+    // panel is resized; keep the mirror's compensation in step.
+    new ResizeObserver(() => syncHighlightScroll()).observe($('editor'));
   }
   const editorLineCache = { text: null, starts: null };
   /// Cached newline offsets for the current buffer. Rebuilt only when the
@@ -5349,6 +6208,12 @@
     }
     return low;
   }
+  /// Chromium positions line boxes in 1/64 px LayoutUnits. Multiplying the
+  /// fractional CSS line-height by the line index drifts a few pixels deep
+  /// into a file, so quantize the same way before doing that math.
+  function layoutLineHeight(style) {
+    return Math.round((parseFloat(style.lineHeight) || 22) * 64) / 64;
+  }
   function updateGutter() {
     const gutter = $('gutter'), editor = $('editor');
     if (state.path === null || $('editor-wrap').hidden) {
@@ -5357,7 +6222,7 @@
     }
     gutter.hidden = false;
     const style = getComputedStyle(editor);
-    const lineHeight = parseFloat(style.lineHeight) || 22;
+    const lineHeight = layoutLineHeight(style);
     const paddingTop = parseFloat(style.paddingTop) || 24;
     const scrollTop = editor.scrollTop;
     const starts = editorLineStarts();
@@ -5389,7 +6254,7 @@
     const starts = editorLineStarts();
     pos = Math.max(0, Math.min(pos, editor.value.length));
     const line = editorLineIndex(starts, pos);
-    const lineHeight = parseFloat(style.lineHeight) || 22;
+    const lineHeight = layoutLineHeight(style);
     const prefix = editor.value.slice(starts[line], pos);
     let width = 0;
     if (prefix) {
@@ -5431,7 +6296,7 @@
     if (!complete.active) return;
     const editor = $('editor'), box = $('complete'), wrap = $('editor-wrap');
     const point = caretPoint();
-    const lineHeight = parseFloat(getComputedStyle(editor).lineHeight) || 22;
+    const lineHeight = layoutLineHeight(getComputedStyle(editor));
     const width = box.offsetWidth || 200, height = box.offsetHeight || 0;
     const left = Math.min(Math.max(point.x, 4), Math.max(4, wrap.clientWidth - width - 4));
     let top = point.y + lineHeight + 2;
@@ -5527,7 +6392,7 @@
     if (!editor || state.path === null || vi.mode === 'insert' || vi.mode === 'command' || document.activeElement !== editor) { blockCaret.hidden = true; return; }
     if (!viCharWidth) viCharWidth = measureCharWidth();
     const point = caretPoint(viCaretPos());
-    const lineHeight = parseFloat(getComputedStyle(editor).lineHeight) || 22;
+    const lineHeight = layoutLineHeight(getComputedStyle(editor));
     blockCaret.style.left = `${point.x}px`; blockCaret.style.top = `${point.y}px`;
     blockCaret.style.width = `${viCharWidth}px`; blockCaret.style.height = `${lineHeight}px`;
     blockCaret.hidden = false;
@@ -5542,7 +6407,7 @@
   function scrollCaretIntoView() {
     const editor = $('editor'), style = getComputedStyle(editor);
     const point = caretPoint(viCaretPos());
-    const lineHeight = parseFloat(style.lineHeight) || 22;
+    const lineHeight = layoutLineHeight(style);
     const padTop = parseFloat(style.paddingTop) || 0, padBottom = parseFloat(style.paddingBottom) || 0;
     const padLeft = parseFloat(style.paddingLeft) || 0, padRight = parseFloat(style.paddingRight) || 0;
     const width = viCharWidth || 8;
@@ -6121,6 +6986,9 @@
       await tauri.event.listen('turn-event', handleTurn);
       await tauri.event.listen('terminal-output', event => handleTerminalOutput(event.payload));
       await tauri.event.listen('terminal-exit', event => handleTerminalExit(event.payload));
+      await tauri.event.listen('mcp-status', event => {
+        if (Array.isArray(event.payload)) applyMcpServers(event.payload);
+      });
       const data = await invoke('bootstrap'); state.workspaces = data.workspaces || []; state.active = normalizeActive(data.active);
       state.providerText = data.provider || null; state.modelText = data.model || null; state.connectError = false;
       state.models = Array.isArray(data.models) ? data.models : [];
@@ -6137,11 +7005,106 @@
       if (state.active === null) renderFileTree(); else loadFileTree();
       renderStatusBar();
       renderTokenTotals();
+      loadSkills();
       loadScm();
     } catch (error) {
       state.connectError = true; state.providerText = null; state.modelText = null;
       $('provider').textContent = t('connectFailed'); $('model').textContent = t('checkConfig'); notify(error);
     }
+  }
+  // --- Startup animation ----------------------------------------------------
+  const BOOT_KEY = 'muxi.bootAnimation';
+  function savedBootAnimation() {
+    try { return localStorage.getItem(BOOT_KEY) !== 'off'; } catch { return true; }
+  }
+  function setBootAnimation(enabled) {
+    try { localStorage.setItem(BOOT_KEY, enabled ? 'on' : 'off'); } catch {}
+  }
+  // Shows the boot sequence, runs `task`, and never holds the app hostage:
+  // the overlay lifts after the task, an immediate click/key press, or 6s.
+  function bootSequence(task) {
+    const node = $('boot-splash');
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    if (!node || SCM_WINDOW || reduced || !savedBootAnimation()) {
+      node?.remove();
+      return task();
+    }
+    node.classList.add('armed');
+    const status = $('boot-status');
+    const bar = $('boot-progress');
+    const percent = $('boot-percent');
+    const field = node.querySelector('.boot-particles');
+    if (field) {
+      for (let index = 0; index < 28; index++) {
+        const dot = document.createElement('i');
+        dot.style.setProperty('--x', `${(Math.random() * 100).toFixed(2)}%`);
+        dot.style.setProperty('--delay', `${(-Math.random() * 7).toFixed(2)}s`);
+        dot.style.setProperty('--duration', `${(3.4 + Math.random() * 5).toFixed(2)}s`);
+        dot.style.setProperty('--size', `${(1 + Math.random() * 2.2).toFixed(2)}px`);
+        field.append(dot);
+      }
+    }
+    const started = performance.now();
+    let progress = 0;
+    let finished = false;
+    let guard = 0;
+    const skips = new AbortController();
+    const paintStatus = () => {
+      const elapsed = performance.now() - started;
+      status.textContent = t(elapsed > 1600 ? 'bootCore' : elapsed > 800 ? 'bootWorkspace' : 'bootLoading');
+    };
+    const tick = setInterval(() => {
+      const elapsed = performance.now() - started;
+      progress = Math.max(progress, Math.min(90, 6 + elapsed / 21));
+      bar.style.width = `${progress}%`;
+      percent.textContent = `${Math.round(progress)}%`;
+      paintStatus();
+    }, 90);
+    paintStatus();
+    let liftTimer = 0;
+    let rampTimer = 0;
+    let lifted = false;
+    const lift = () => {
+      if (lifted) return;
+      lifted = true;
+      clearTimeout(liftTimer);
+      clearInterval(rampTimer);
+      skips.abort();
+      bar.style.width = '100%';
+      percent.textContent = '100%';
+      status.textContent = t('bootReady');
+      node.classList.add('done');
+      setTimeout(() => node.remove(), 700);
+    };
+    const finish = immediate => {
+      if (finished) {
+        if (immediate === true) lift();
+        return;
+      }
+      finished = true;
+      clearInterval(tick);
+      clearTimeout(guard);
+      if (immediate === true) {
+        lift();
+        return;
+      }
+      // Smoothly finish the bar over the remaining minimum display time
+      // instead of snapping to 100% the moment bootstrap returns.
+      const hold = Math.max(0, 1900 - (performance.now() - started));
+      const from = progress;
+      const rampStart = performance.now();
+      rampTimer = setInterval(() => {
+        const share = hold === 0 ? 1 : Math.min(1, (performance.now() - rampStart) / hold);
+        progress = from + (100 - from) * share;
+        bar.style.width = `${progress}%`;
+        percent.textContent = `${Math.round(progress)}%`;
+      }, 60);
+      liftTimer = setTimeout(lift, hold);
+    };
+    node.addEventListener('click', () => finish(true), { signal: skips.signal });
+    document.addEventListener('keydown', () => finish(true), { signal: skips.signal });
+    guard = setTimeout(finish, 6000);
+    return Promise.resolve().then(task).finally(() => finish(false));
   }
   language = savedLanguage();
   state.avatar = savedAvatar();
@@ -6150,10 +7113,12 @@
   migrateMode();
   state.mode = savedMode();
   try { localStorage.setItem(MODE_KEY, state.mode); } catch {}
+  state.appMode = savedAppMode();
   state.collapsed = savedCollapsed();
   initTerminalSetting();
   initTerminalPanel();
   applyLanguage();
+  applyAppMode();
   applyComposerExpanded(savedComposerExpanded());
   applySidebarWidth(savedSidebarWidth());
   applySidebarHidden(savedSidebarHidden());
@@ -6166,5 +7131,5 @@
     $('scm-panel').hidden = false;
     applyScmExpanded();
   }
-  initialize();
+  bootSequence(initialize);
 })();

@@ -228,8 +228,12 @@ body.sidebar-resizing .sidebar-resizer::before{background:#a99afb;width:2px}
 .typing-dots span:nth-child(3){animation-delay:.3s}
 .typing-label{font-size:12px}
 @keyframes muxi-typing{0%,60%,100%{opacity:.3;transform:translateY(0)}30%{opacity:1;transform:translateY(-3px)}}
-.send-button.loading:disabled{opacity:1;position:relative;color:transparent}
+.send-button.loading{opacity:1;position:relative;color:transparent}
 .send-button.loading::after{content:"";position:absolute;inset:0;width:12px;height:12px;margin:auto;border:2px solid #ffffff80;border-top-color:#fff;border-radius:50%;animation:muxi-spin .7s linear infinite}
+/* While a turn streams the button stops it: a square replaces the arrow.
+   Requesting the stop swaps it for the spinner until the turn ends. */
+.send-button.stopping{background:#494c56}
+.send-button.stopping::after{content:"";position:absolute;inset:0;width:11px;height:11px;margin:auto;background:#fff;border:0;border-radius:2px;animation:none}
 @keyframes muxi-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.typing-dots span{animation:none;opacity:.7}.send-button.loading::after{animation:none}}
 
@@ -243,6 +247,21 @@ body.sidebar-resizing .sidebar-resizer::before{background:#a99afb;width:2px}
 .mention-name{font-weight:600;flex-shrink:0;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mention-dir{min-width:0;font-size:11px;color:#a2a4b0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mention-empty{padding:12px;text-align:center;font-size:11px;color:#a2a4b0}
+
+/* / skill menu reuses the command palette; skills and MCP settings lists */
+.slash-menu .mention-name{max-width:60%}
+.skills-toolbar{display:flex;gap:8px;margin-top:10px}
+.skills-toolbar .outline-button{padding:7px 11px;font-size:11px;border-radius:7px}
+.mcp-dot{width:8px;height:8px;flex-shrink:0;border-radius:50%;background:#c4c3ce}
+.mcp-dot.connected{background:#5cb98b}
+.mcp-dot.connecting{background:#d9a13b;animation:muxi-pulse 1.4s ease-in-out infinite}
+.mcp-dot.failed{background:#d47171}
+.mcp-dot.disabled{background:#c4c3ce}
+.agent-route-badge.muted{color:#9a9ca9;background:#f2f2f5}
+.mcp-tools{margin:-2px 0 6px 14px;border-left:2px solid #eceaf6;padding:6px 0 6px 10px;display:flex;flex-direction:column;gap:6px;font-size:11px;color:#9a9ca9}
+.mcp-tool{display:flex;flex-direction:column;gap:2px;min-width:0}
+.mcp-tool code{font:11px/1.4 Consolas,monospace;color:#4b4470;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mcp-tool small{color:#9a9ca9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* Composer layout */
 .composer{margin:0 12px;padding:11px 12px 9px;border:1px solid #e6e6eb;border-radius:14px;background:#fff;box-shadow:0 1px 2px #2020300a;transition:border-color .15s,box-shadow .15s}
@@ -498,7 +517,7 @@ select.scm-graph-badge option{background:#232433;color:#c9cad8}
 .scm-commit-button:not(:disabled):hover{background:#5f52bf;border-color:#5f52bf}
 .scm-commit-button:disabled{opacity:.5}
 .scm-commit-check{font-size:10px;color:#d9d3ff}
-.scm-files{display:grid;gap:1px;padding:2px 0 4px}
+.scm-files{display:grid;gap:1px;padding:2px 0 4px 16px}
 .scm-file{display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;color:#d5d6e2;border-radius:5px;padding:4px 8px;font-size:12px;text-align:left;min-width:0;cursor:pointer}
 .scm-file:hover,.scm-file:focus-visible{background:#2c2d3e;color:#fff;outline:none}
 .scm-file.active{background:#34354b;color:#fff}
@@ -612,3 +631,80 @@ body.scm-window #scm-expand,body.scm-window #scm-close{display:none}
 .topbar-left{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
 .topbar-left .breadcrumbs{min-width:0}
 body.sidebar-hidden .sidebar,body.sidebar-hidden .sidebar-resizer{display:none}
+
+/* Tool calls in the chat transcript */
+.tool-call{margin:0 0 14px 36px;max-width:calc(88% + 36px);border:1px solid #e6e4ef;border-radius:9px;background:#fbfaff;padding:8px 10px;font-size:12px}
+.tool-call[data-status="failed"],.tool-call[data-status="denied"]{border-color:#f0d8d8;background:#fdf9f9}
+.tool-head{display:flex;align-items:center;gap:8px;min-width:0}
+.tool-dot{width:7px;height:7px;border-radius:50%;background:#a9a3c9;flex-shrink:0}
+.tool-call[data-status="running"] .tool-dot{background:#8173df;animation:muxi-pulse 1.4s ease-in-out infinite}
+.tool-call[data-status="waiting"] .tool-dot{background:#d9a13b}
+.tool-call[data-status="done"] .tool-dot{background:#5cb98b}
+.tool-call[data-status="failed"] .tool-dot,.tool-call[data-status="denied"] .tool-dot{background:#d47171}
+.tool-name{font-weight:650;color:#4b4470;font-size:11.5px;letter-spacing:.02em;flex-shrink:0}
+.tool-badge{flex-shrink:0;font-size:9px;font-weight:700;letter-spacing:.04em;color:#8d84c9;background:#f0eefc;border-radius:20px;padding:2px 6px}
+.tool-detail{font:11px/1.4 Consolas,monospace;color:#6c6e7c;background:#f2f0fa;border-radius:5px;padding:2px 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.tool-status{margin-left:auto;font-size:10px;color:#9294a2;flex-shrink:0}
+.tool-call[data-status="waiting"] .tool-status{color:#b07b1e}
+.tool-call[data-status="failed"] .tool-status,.tool-call[data-status="denied"] .tool-status{color:#b45a5a}
+.tool-output{margin:7px 0 0;padding:7px 8px;max-height:220px;overflow:auto;background:#f4f4f8;border-radius:6px;font:11px/1.55 Consolas,monospace;color:#4a4c59;white-space:pre-wrap;overflow-wrap:anywhere}
+.tool-actions{display:flex;gap:8px;margin-top:8px}
+.tool-actions:empty{display:none}
+.tool-actions button{padding:5px 11px;font-size:11px}
+.message-body>.tool-call{margin:0;max-width:100%}
+
+/* Tool approval popup, shown when the app is in the background */
+.approval-overlay{position:fixed;inset:0;z-index:80;background:rgba(23,24,39,.5);display:flex;align-items:center;justify-content:center;padding:24px;animation:approval-fade .12s ease-out}
+@keyframes approval-fade{from{opacity:0}to{opacity:1}}
+.approval-dialog{width:min(520px,100%);background:#fff;border:1px solid #e9e9f0;border-radius:14px;box-shadow:0 24px 70px #20203345;padding:22px 24px;display:flex;flex-direction:column;gap:10px;color:#333541}
+.approval-dialog h3{margin:0;font-size:16px}
+.approval-hint{margin:0;font-size:12px;line-height:1.6;color:#747786}
+.approval-body{display:flex;flex-direction:column;gap:8px;margin:4px 0 6px}
+.approval-tool-name{font-size:12px;font-weight:700;color:#6559be;letter-spacing:.04em}
+.approval-command{margin:0;padding:10px 12px;background:#f6f6f9;border:1px solid #edecf3;border-radius:8px;font:12px/1.6 Consolas,monospace;color:#393b49;max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.approval-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
+
+/* Startup boot sequence */
+.boot-splash{position:fixed;inset:0;z-index:240;display:none;place-items:center;overflow:hidden;color:#e9e7ff;background:radial-gradient(ellipse at 50% 42%,#1a1e3d 0%,#0b0d1c 52%,#05060d 100%);opacity:1;transition:opacity .6s ease,visibility .6s ease}
+.boot-splash.armed{display:grid;cursor:pointer}
+.boot-splash.done{opacity:0;visibility:hidden;pointer-events:none}
+.boot-splash::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:1;background:repeating-linear-gradient(180deg,#ffffff0a 0 1px,transparent 1px 3px);opacity:.5}
+.boot-splash::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:1;background:radial-gradient(ellipse at center,transparent 52%,#0000008c 100%)}
+.boot-grid{position:absolute;inset:-30%;z-index:0;background-image:linear-gradient(#8173df26 1px,transparent 1px),linear-gradient(90deg,#8173df26 1px,transparent 1px);background-size:52px 52px;transform:perspective(520px) rotateX(64deg) scale(1.15);transform-origin:50% 62%;animation:boot-grid 5.5s linear infinite;-webkit-mask-image:radial-gradient(ellipse at 50% 55%,#000 8%,transparent 66%);mask-image:radial-gradient(ellipse at 50% 55%,#000 8%,transparent 66%)}
+@keyframes boot-grid{from{background-position:0 0,0 0}to{background-position:0 52px,52px 0}}
+.boot-particles{position:absolute;inset:0;z-index:0;pointer-events:none}
+.boot-particles i{position:absolute;left:var(--x);bottom:-10px;width:var(--size);height:var(--size);border-radius:50%;background:#b7a9ff;box-shadow:0 0 8px #7d70d9;opacity:0;animation:boot-rise var(--duration) linear var(--delay) infinite}
+@keyframes boot-rise{0%{transform:translateY(0);opacity:0}12%{opacity:.85}70%{opacity:.5}100%{transform:translateY(-110vh);opacity:0}}
+.boot-scan{position:absolute;left:0;right:0;top:0;height:26%;z-index:1;pointer-events:none;background:linear-gradient(180deg,transparent 0%,#8f7fff0d 38%,#8f7fff4d 50%,#8f7fff0d 62%,transparent 100%);mix-blend-mode:screen;animation:boot-scan 3.2s cubic-bezier(.45,0,.55,1) infinite}
+@keyframes boot-scan{0%{transform:translateY(-110%)}100%{transform:translateY(210%)}}
+.boot-core{position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;gap:15px;text-align:center;transform:translateY(-2vh)}
+.boot-orbit{position:relative;display:grid;place-items:center;width:188px;height:188px;margin-bottom:4px}
+.boot-rings{position:absolute;inset:0}
+.boot-rings span{position:absolute;inset:0;border-radius:50%;border:1px solid #8c7ef02e;border-top-color:#9d8dff;animation:boot-spin 3.8s linear infinite;filter:drop-shadow(0 0 6px #8173df73)}
+.boot-rings span:nth-child(2){inset:24px;animation-duration:5.6s;animation-direction:reverse;border-top-color:#63d4ff}
+.boot-rings span:nth-child(3){inset:48px;animation-duration:8.2s;border-top-color:#ffffff59}
+@keyframes boot-spin{to{transform:rotate(360deg)}}
+.boot-mark{width:92px;height:92px;animation:boot-pulse 2.4s ease-in-out infinite}
+@keyframes boot-pulse{0%,100%{transform:scale(1);filter:drop-shadow(0 0 16px #8173df8c)}50%{transform:scale(1.05);filter:drop-shadow(0 0 30px #9687fff2)}}
+.boot-word{padding-left:.46em;font-size:34px;font-weight:800;letter-spacing:.46em;color:transparent;background:linear-gradient(100deg,#fff 0%,#b9aeff 32%,#6fdcff 55%,#fff 80%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;animation:boot-shimmer 3.4s linear infinite}
+@keyframes boot-shimmer{to{background-position:220% 0}}
+.boot-status{min-height:14px;font-size:10.5px;letter-spacing:.24em;color:#c8c4ffb8}
+.boot-track{width:248px;height:3px;border-radius:99px;background:#ffffff17;overflow:hidden;box-shadow:inset 0 0 4px #0009}
+.boot-bar{width:0;height:100%;border-radius:99px;background:linear-gradient(90deg,#6552cc,#a99afb 55%,#6fdcff);box-shadow:0 0 12px #8c7ef0e6;transition:width .28s ease}
+.boot-meta{display:flex;justify-content:space-between;width:248px;font-size:9.5px;letter-spacing:.2em;color:#bebaf073}
+.boot-hud{position:absolute;inset:26px;z-index:2;pointer-events:none}
+.boot-hud span{position:absolute;width:30px;height:30px;border:1px solid #8173df80}
+.boot-hud .tl{left:0;top:0;border-right:0;border-bottom:0}
+.boot-hud .tr{right:0;top:0;border-left:0;border-bottom:0}
+.boot-hud .bl{left:0;bottom:0;border-right:0;border-top:0}
+.boot-hud .br{right:0;bottom:0;border-left:0;border-top:0}
+.boot-foot{position:absolute;left:0;right:0;bottom:36px;z-index:2;display:flex;justify-content:space-between;padding:0 64px;font-size:9px;letter-spacing:.22em;color:#bebaf066;pointer-events:none}
+@media(prefers-reduced-motion:reduce){.boot-splash{display:none!important}}
+/* --- Workspace modes (Chat / Agent / Programmer) ---------------------------- */
+body.appmode-chat .sidebar,body.appmode-chat .sidebar-resizer,
+body.appmode-agent .sidebar,body.appmode-agent .sidebar-resizer{display:none}
+body.appmode-chat #terminal-button,body.appmode-chat #scm-button,body.appmode-chat #rewind-button,body.appmode-chat #save-button,body.appmode-chat #sidebar-toggle,
+body.appmode-agent #terminal-button,body.appmode-agent #scm-button,body.appmode-agent #rewind-button,body.appmode-agent #save-button,body.appmode-agent #sidebar-toggle{display:none}
+body.appmode-chat #terminal-panel,body.appmode-agent #terminal-panel,
+body.appmode-chat #scm-panel,body.appmode-agent #scm-panel{display:none!important}
+body.appmode-chat #statusbar,body.appmode-chat #mode-select{display:none}

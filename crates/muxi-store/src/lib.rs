@@ -627,6 +627,10 @@ pub struct ConversationMessage {
     pub id: i64,
     pub role: String,
     pub content: String,
+    /// Structured content of an agent turn as a JSON array of content blocks
+    /// (tool calls and their results). `'[]'` for plain text messages.
+    #[serde(default)]
+    pub blocks: String,
     #[serde(default)]
     pub attachments: Vec<StoredAttachment>,
     /// Unix seconds when the message was stored. Assistant rows are written
@@ -669,6 +673,7 @@ impl ConversationStore {
                 workspace_path TEXT NOT NULL,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
+                blocks TEXT NOT NULL DEFAULT '[]',
                 attachments TEXT NOT NULL DEFAULT '[]',
                 created_at INTEGER NOT NULL DEFAULT 0
             );
@@ -690,6 +695,18 @@ impl ConversationStore {
         if !has_attachments {
             connection.execute(
                 "ALTER TABLE conversation_messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        // Same for the agent-loop blocks column: older rows are plain text.
+        let has_blocks = connection
+            .prepare("PRAGMA table_info(conversation_messages)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == "blocks");
+        if !has_blocks {
+            connection.execute(
+                "ALTER TABLE conversation_messages ADD COLUMN blocks TEXT NOT NULL DEFAULT '[]'",
                 [],
             )?;
         }
@@ -727,17 +744,18 @@ impl ConversationStore {
                 other => Err(other),
             })?;
         let mut statement = self.connection.prepare(
-            "SELECT id, role, content, attachments, created_at FROM conversation_messages
+            "SELECT id, role, content, blocks, attachments, created_at FROM conversation_messages
              WHERE workspace_path = ?1 ORDER BY id",
         )?;
         let rows = statement.query_map([key.as_ref()], |row| {
-            let attachments: String = row.get(3)?;
+            let attachments: String = row.get(4)?;
             Ok(ConversationMessage {
                 id: row.get(0)?,
                 role: row.get(1)?,
                 content: row.get(2)?,
+                blocks: row.get(3)?,
                 attachments: serde_json::from_str(&attachments).unwrap_or_default(),
-                created_at: row.get(4)?,
+                created_at: row.get(5)?,
             })
         })?;
         for row in rows {
@@ -759,18 +777,32 @@ impl ConversationStore {
         content: &str,
         attachments: &[StoredAttachment],
     ) -> Result<i64, StoreError> {
+        self.append_turn(workspace, role, content, "[]", attachments)
+    }
+
+    /// Appends one message with structured agent blocks (a JSON array of
+    /// content blocks) and returns its row id.
+    pub fn append_turn(
+        &self,
+        workspace: &Path,
+        role: &str,
+        content: &str,
+        blocks: &str,
+        attachments: &[StoredAttachment],
+    ) -> Result<i64, StoreError> {
         if role != "user" && role != "assistant" {
             return Err(StoreError::InvalidRole(role.to_owned()));
         }
         self.ensure_conversation(workspace)?;
         let attachments = serde_json::to_string(attachments)?;
         self.connection.execute(
-            "INSERT INTO conversation_messages (workspace_path, role, content, attachments, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO conversation_messages (workspace_path, role, content, blocks, attachments, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 workspace.to_string_lossy(),
                 role,
                 content,
+                blocks,
                 attachments,
                 now_unix()
             ],
@@ -1047,6 +1079,143 @@ impl AgentRouteStore {
         Ok(self
             .connection
             .execute("DELETE FROM agent_routes WHERE id = ?1", [id])?
+            > 0)
+    }
+}
+
+/// One configured MCP server. JSON blobs (`args`, `env`, `headers`) stay as
+/// strings here so the store does not depend on the client's schema; hosts
+/// parse them before connecting. `env` and `headers` can carry secrets and
+/// must be redacted before leaving the host process.
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpServerRecord {
+    pub id: i64,
+    pub name: String,
+    pub transport: String,
+    pub command: String,
+    pub args: String,
+    pub env: String,
+    pub cwd: String,
+    pub url: String,
+    pub headers: String,
+    pub enabled: bool,
+}
+
+/// SQLite-backed MCP server settings, shared by every workspace.
+pub struct McpServerStore {
+    connection: Connection,
+}
+
+impl McpServerStore {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let connection = Connection::open(path)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mcp_servers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                transport TEXT NOT NULL DEFAULT 'stdio',
+                command TEXT NOT NULL DEFAULT '',
+                args TEXT NOT NULL DEFAULT '[]',
+                env TEXT NOT NULL DEFAULT '{}',
+                cwd TEXT NOT NULL DEFAULT '',
+                url TEXT NOT NULL DEFAULT '',
+                headers TEXT NOT NULL DEFAULT '{}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );",
+        )?;
+        Ok(Self { connection })
+    }
+
+    fn record_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<McpServerRecord> {
+        Ok(McpServerRecord {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            transport: row.get(2)?,
+            command: row.get(3)?,
+            args: row.get(4)?,
+            env: row.get(5)?,
+            cwd: row.get(6)?,
+            url: row.get(7)?,
+            headers: row.get(8)?,
+            enabled: row.get::<_, i64>(9)? != 0,
+        })
+    }
+
+    pub fn list(&self) -> Result<Vec<McpServerRecord>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, transport, command, args, env, cwd, url, headers, enabled
+             FROM mcp_servers ORDER BY id",
+        )?;
+        let rows = statement.query_map([], Self::record_from)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(StoreError::from)
+    }
+
+    pub fn get(&self, id: i64) -> Result<Option<McpServerRecord>, StoreError> {
+        self.connection
+            .query_row(
+                "SELECT id, name, transport, command, args, env, cwd, url, headers, enabled
+                 FROM mcp_servers WHERE id = ?1",
+                [id],
+                Self::record_from,
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert(&self, record: &McpServerRecord) -> Result<i64, StoreError> {
+        let now = now_unix();
+        self.connection.execute(
+            "INSERT INTO mcp_servers
+                (name, transport, command, args, env, cwd, url, headers, enabled,
+                 created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                record.name,
+                record.transport,
+                record.command,
+                record.args,
+                record.env,
+                record.cwd,
+                record.url,
+                record.headers,
+                i64::from(record.enabled),
+                now,
+            ],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    pub fn update(&self, record: &McpServerRecord) -> Result<bool, StoreError> {
+        let changed = self.connection.execute(
+            "UPDATE mcp_servers SET name = ?2, transport = ?3, command = ?4, args = ?5,
+                env = ?6, cwd = ?7, url = ?8, headers = ?9, enabled = ?10, updated_at = ?11
+             WHERE id = ?1",
+            params![
+                record.id,
+                record.name,
+                record.transport,
+                record.command,
+                record.args,
+                record.env,
+                record.cwd,
+                record.url,
+                record.headers,
+                i64::from(record.enabled),
+                now_unix(),
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self
+            .connection
+            .execute("DELETE FROM mcp_servers WHERE id = ?1", [id])?
             > 0)
     }
 }

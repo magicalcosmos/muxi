@@ -103,23 +103,43 @@ impl AnthropicProvider {
             } else {
                 message.content.clone()
             };
+            let content = if message.blocks.is_empty() {
+                message_content(&content, &message.attachments)
+            } else {
+                block_content(&message.blocks, &content)
+            };
+            push_message(&mut messages, message.role.as_str(), content);
+        }
+        // An agent-loop follow-up has no new prompt: its last user message
+        // already carries the tool results.
+        if !request.prompt.is_empty() || !request.attachments.is_empty() {
             push_message(
                 &mut messages,
-                message.role.as_str(),
-                message_content(&content, &message.attachments),
+                "user",
+                message_content(&request.prompt, &request.attachments),
             );
         }
-        push_message(
-            &mut messages,
-            "user",
-            message_content(&request.prompt, &request.attachments),
-        );
         let mut body = serde_json::json!({
             "model": model,
             "max_tokens": self.config.max_tokens,
             "stream": true,
             "messages": messages
         });
+        if !request.tools.is_empty() {
+            body["tools"] = serde_json::Value::Array(
+                request
+                    .tools
+                    .iter()
+                    .map(|tool| {
+                        serde_json::json!({
+                            "name": tool.name,
+                            "description": tool.description,
+                            "input_schema": tool.input_schema,
+                        })
+                    })
+                    .collect(),
+            );
+        }
         if let Some(system) = request
             .system
             .as_deref()
@@ -227,6 +247,11 @@ struct SseDecoder {
     finished_sent: bool,
     /// Removes tool-call markup that the model prints as ordinary text.
     markup: ToolMarkupFilter,
+    /// Tool-call blocks opened by `content_block_start`, keyed by index:
+    /// `(tool_use id, tool name)`.
+    tool_blocks: std::collections::HashMap<usize, (String, String)>,
+    /// Accumulated `input_json_delta` payloads for those blocks.
+    tool_input: std::collections::HashMap<usize, String>,
 }
 
 impl SseDecoder {
@@ -239,6 +264,8 @@ impl SseDecoder {
             saw_message_stop: false,
             finished_sent: false,
             markup: ToolMarkupFilter::new(),
+            tool_blocks: std::collections::HashMap::new(),
+            tool_input: std::collections::HashMap::new(),
         }
     }
 
@@ -364,7 +391,17 @@ impl SseDecoder {
                             .saturating_add(message.usage.cache_read_input_tokens),
                         output_tokens: message.usage.output_tokens,
                     }]),
-                    StreamMessage::ContentBlockDelta { delta } => match delta {
+                    StreamMessage::ContentBlockStart {
+                        index,
+                        content_block,
+                    } => {
+                        if let BlockStart::ToolUse { id, name } = content_block {
+                            self.tool_blocks.insert(index, (id, name));
+                            self.tool_input.insert(index, String::new());
+                        }
+                        Ok(Vec::new())
+                    }
+                    StreamMessage::ContentBlockDelta { index, delta } => match delta {
                         Delta::Text { text } => {
                             let text = self.markup.push(&text);
                             Ok(if text.is_empty() {
@@ -376,8 +413,32 @@ impl SseDecoder {
                         Delta::Thinking { thinking } => {
                             Ok(vec![ProviderEvent::ThinkingDelta(thinking)])
                         }
+                        Delta::InputJson { partial_json } => {
+                            self.tool_input.entry(index).or_default().push_str(&partial_json);
+                            Ok(Vec::new())
+                        }
                         Delta::Other => Ok(Vec::new()),
                     },
+                    StreamMessage::ContentBlockStop { index } => {
+                        let Some((id, name)) = self.tool_blocks.remove(&index) else {
+                            return Ok(Vec::new());
+                        };
+                        let raw = self.tool_input.remove(&index).unwrap_or_default();
+                        let input = if raw.trim().is_empty() {
+                            serde_json::Value::Object(serde_json::Map::new())
+                        } else {
+                            serde_json::from_str(&raw).map_err(|error| {
+                                ProviderError::Failed(format!(
+                                    "tool call for `{name}` had malformed JSON input: {error}"
+                                ))
+                            })?
+                        };
+                        Ok(vec![ProviderEvent::ToolCall(crate::ContentBlock::ToolUse {
+                            id,
+                            name,
+                            input,
+                        })])
+                    }
                     StreamMessage::MessageDelta { delta, usage } => {
                         if let Some(reason) = delta.stop_reason.as_deref() {
                             self.stop_reason = Some(map_stop_reason(reason)?);
@@ -466,6 +527,48 @@ fn text_block(text: &str) -> serde_json::Value {
     serde_json::json!({ "type": "text", "text": text })
 }
 
+/// Message content for an agent-loop message: the stored text followed by the
+/// tool calls or tool results it carries.
+fn block_content(blocks: &[crate::ContentBlock], text: &str) -> serde_json::Value {
+    let mut content: Vec<serde_json::Value> = Vec::new();
+    if !text.is_empty() {
+        content.push(text_block(text));
+    }
+    for block in blocks {
+        match block {
+            crate::ContentBlock::Text(value) => {
+                if !value.is_empty() {
+                    content.push(text_block(value));
+                }
+            }
+            // Thinking blocks are not replayed: without their original
+            // signatures the provider rejects them.
+            crate::ContentBlock::Thinking(_) => {}
+            crate::ContentBlock::ToolUse { id, name, input } => {
+                content.push(serde_json::json!({
+                    "type": "tool_use",
+                    "id": id,
+                    "name": name,
+                    "input": input,
+                }));
+            }
+            crate::ContentBlock::ToolResult {
+                tool_use_id,
+                content: result,
+                is_error,
+            } => {
+                content.push(serde_json::json!({
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": result,
+                    "is_error": is_error,
+                }));
+            }
+        }
+    }
+    serde_json::Value::Array(content)
+}
+
 fn attachment_block(attachment: &Attachment) -> serde_json::Value {
     match attachment.kind {
         AttachmentKind::Image => serde_json::json!({
@@ -535,9 +638,13 @@ fn event_kind(text: &str) -> Result<Option<EventKind>, ProviderError> {
         ));
     };
     let kind = match kind {
-        "message_start" | "content_block_delta" | "message_delta" | "message_stop" | "error" => {
-            EventKind::Known
-        }
+        "message_start"
+        | "content_block_start"
+        | "content_block_delta"
+        | "content_block_stop"
+        | "message_delta"
+        | "message_stop"
+        | "error" => EventKind::Known,
         "ping" => EventKind::Ping,
         _ => EventKind::Ignored,
     };
@@ -549,8 +656,23 @@ fn event_kind(text: &str) -> Result<Option<EventKind>, ProviderError> {
 enum StreamMessage {
     #[serde(rename = "message_start")]
     MessageStart { message: MessageBody },
+    #[serde(rename = "content_block_start")]
+    ContentBlockStart {
+        #[serde(default)]
+        index: usize,
+        content_block: BlockStart,
+    },
     #[serde(rename = "content_block_delta")]
-    ContentBlockDelta { delta: Delta },
+    ContentBlockDelta {
+        #[serde(default)]
+        index: usize,
+        delta: Delta,
+    },
+    #[serde(rename = "content_block_stop")]
+    ContentBlockStop {
+        #[serde(default)]
+        index: usize,
+    },
     #[serde(rename = "message_delta")]
     MessageDelta {
         delta: StopDelta,
@@ -597,8 +719,24 @@ enum Delta {
     Text { text: String },
     #[serde(rename = "thinking_delta")]
     Thinking { thinking: String },
+    #[serde(rename = "input_json_delta")]
+    InputJson {
+        #[serde(default)]
+        partial_json: String,
+    },
     /// Deltas Muxi does not consume (e.g. `signature_delta`); some
     /// Anthropic-compatible gateways emit thinking blocks by default.
+    #[serde(other)]
+    Other,
+}
+
+/// The `content_block` of a `content_block_start` event.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum BlockStart {
+    Text,
+    Thinking,
+    ToolUse { id: String, name: String },
     #[serde(other)]
     Other,
 }
@@ -1047,14 +1185,17 @@ data: {\"type\":\"message_stop\"}\n\n";
                 ChatMessage {
                     role: ChatRole::User,
                     content: "first question".to_owned(),
+                    blocks: Vec::new(),
                     attachments: Vec::new(),
                 },
                 ChatMessage {
                     role: ChatRole::Assistant,
                     content: "first answer".to_owned(),
+                    blocks: Vec::new(),
                     attachments: Vec::new(),
                 },
             ],
+            ..Default::default()
         });
         assert_eq!(body["model"], "test-model");
         assert_eq!(body["system"], "You are helpful.");
@@ -1081,14 +1222,17 @@ data: {\"type\":\"message_stop\"}\n\n";
                 ChatMessage {
                     role: ChatRole::User,
                     content: "read the project".to_owned(),
+                    blocks: Vec::new(),
                     attachments: Vec::new(),
                 },
                 ChatMessage {
                     role: ChatRole::Assistant,
                     content: "Let me look.\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"Bash\">\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>".to_owned(),
+                    blocks: Vec::new(),
                     attachments: Vec::new(),
                 },
             ],
+            ..Default::default()
         });
         let messages = body["messages"].as_array().expect("messages array");
         assert_eq!(messages[1]["content"], "Let me look.\n\n");
@@ -1107,14 +1251,17 @@ data: {\"type\":\"message_stop\"}\n\n";
                 ChatMessage {
                     role: ChatRole::User,
                     content: "first".to_owned(),
+                    blocks: Vec::new(),
                     attachments: Vec::new(),
                 },
                 ChatMessage {
                     role: ChatRole::User,
                     content: "unanswered".to_owned(),
+                    blocks: Vec::new(),
                     attachments: Vec::new(),
                 },
             ],
+            ..Default::default()
         });
         assert!(body.get("system").is_none());
         assert_eq!(body["model"], "default-model");
@@ -1153,6 +1300,7 @@ data: {\"type\":\"message_stop\"}\n\n";
             ],
             system: None,
             history: Vec::new(),
+            ..Default::default()
         });
         let blocks = body["messages"][0]["content"]
             .as_array()
@@ -1184,6 +1332,7 @@ data: {\"type\":\"message_stop\"}\n\n";
             }],
             system: None,
             history: Vec::new(),
+            ..Default::default()
         });
         let blocks = body["messages"][0]["content"]
             .as_array()
@@ -1209,8 +1358,10 @@ data: {\"type\":\"message_stop\"}\n\n";
             history: vec![ChatMessage {
                 role: ChatRole::User,
                 content: "first".to_owned(),
+                blocks: Vec::new(),
                 attachments: Vec::new(),
             }],
+            ..Default::default()
         });
         let messages = body["messages"].as_array().expect("messages array");
         assert_eq!(messages.len(), 1);

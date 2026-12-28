@@ -30,6 +30,20 @@ pub enum ContentBlock {
         name: String,
         input: serde_json::Value,
     },
+    /// The result of one tool call, sent back as part of the next user turn.
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+/// One tool offered to the model. `input_schema` is a JSON Schema object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +117,10 @@ impl ChatRole {
 pub struct ChatMessage {
     pub role: ChatRole,
     pub content: String,
+    /// Structured content (tool calls and their results) when the message is
+    /// part of an agent loop. Empty for plain text turns.
+    #[serde(default)]
+    pub blocks: Vec<ContentBlock>,
     /// Files the user attached to this message, shown to the model again so it
     /// can refer back to them. Assistant messages have none.
     #[serde(default)]
@@ -124,6 +142,9 @@ pub struct ProviderRequest {
     /// appended by the provider as the last user message.
     #[serde(default)]
     pub history: Vec<ChatMessage>,
+    /// Tools the client can execute for the model. Empty disables tool use.
+    #[serde(default)]
+    pub tools: Vec<ToolDefinition>,
 }
 
 #[derive(Debug, Error)]

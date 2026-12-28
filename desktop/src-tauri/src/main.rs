@@ -3,21 +3,25 @@
 mod ccswitch;
 #[path = "../../../crates/muxi/src/config.rs"]
 mod config;
+mod mcp;
 mod memory;
 #[path = "../../../crates/muxi-tui/src/rewind.rs"]
 mod rewind;
+mod skills;
 mod terminal;
+mod tools;
+mod voice;
 
 use calamine::{Data, Reader, open_workbook_auto};
 use muxi_provider::{
-    Attachment, AttachmentKind, ChatMessage, ChatRole, MockProvider, Provider, ProviderEvent,
-    ProviderRequest,
+    Attachment, AttachmentKind, ChatMessage, ChatRole, ContentBlock, MockProvider, Provider,
+    ProviderEvent, ProviderRequest, StopReason,
     anthropic::{AnthropicAuthKind, AnthropicConfig, AnthropicProvider},
     tool_markup,
 };
 use muxi_store::{
-    AgentRoute, AgentRouteStore, Conversation, ConversationMessage, ConversationStore, RewindStore,
-    StoredAttachment, WorkspaceGroup, WorkspaceProject, WorkspaceStore,
+    AgentRoute, AgentRouteStore, Conversation, ConversationMessage, ConversationStore, McpServerRecord,
+    McpServerStore, RewindStore, StoredAttachment, WorkspaceGroup, WorkspaceProject, WorkspaceStore,
 };
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use secrecy::SecretString;
@@ -35,6 +39,17 @@ struct AppState {
     inner: Mutex<Inner>,
     db: PathBuf,
     terminals: Arc<terminal::TerminalManager>,
+    /// Pending tool approvals in manual mode: tool call id → decision sender.
+    tool_gates: Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    /// Configured MCP servers and their live connections.
+    mcp: tokio::sync::Mutex<mcp::McpHub>,
+    /// Set once the startup connection pass has been scheduled.
+    mcp_started: std::sync::atomic::AtomicBool,
+    /// Cancels the running turn. The id says which turn owns the slot, so a
+    /// late finish cannot clear a newer turn's token.
+    turn_cancel: Mutex<Option<(u64, CancellationToken)>>,
+    /// Incremented for every turn handed to `send_prompt`.
+    turn_seq: std::sync::atomic::AtomicU64,
 }
 struct Inner {
     workspaces: Vec<WorkspaceGroup>,
@@ -110,6 +125,23 @@ struct TurnEvent {
     /// chat uses it to regenerate that answer later.
     #[serde(skip_serializing_if = "Option::is_none")]
     message_id: Option<i64>,
+    /// Payload of `tool_request` / `tool_result` / `tool_denied` events.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<ToolEvent>,
+}
+/// One tool call surfaced to the chat UI.
+#[derive(Serialize, Clone)]
+struct ToolEvent {
+    id: String,
+    name: String,
+    input: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_error: Option<bool>,
+    /// True when the call waits for the user's approval before running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requires_approval: Option<bool>,
 }
 #[derive(Serialize)]
 struct RewindItem {
@@ -210,6 +242,16 @@ fn normalize_mode(mode: Option<&str>) -> &'static str {
         _ => "manual",
     }
 }
+/// Workspace modes picked in the top bar. `chat` turns the turn into a pure
+/// conversation (no tools at all); `agent` and `programmer` both allow tools
+/// and differ only in how much of the IDE UI the webview shows.
+fn normalize_app_mode(mode: Option<&str>) -> &'static str {
+    match mode {
+        Some("chat") => "chat",
+        Some("agent") => "agent",
+        _ => "programmer",
+    }
+}
 fn mode_instruction(mode: &str) -> &'static str {
     match mode {
         "plan" => {
@@ -229,13 +271,44 @@ fn mode_instruction(mode: &str) -> &'static str {
     }
 }
 /// Conversation-wide instructions sent as the provider `system` prompt.
-fn build_system(mode: &str, context: &str, memory: &str, summary: &str) -> String {
-    let mut parts = vec![
-        mode_instruction(mode).to_owned(),
-        "This client has no tools or function calling. Never print tool-call markup, \
+fn build_system(mode: &str, context: &str, memory: &str, summary: &str, app_mode: &str) -> String {
+    let chat = app_mode == "chat";
+    let mode_line = if chat {
+        "Session mode: chat. This is a conversation-only session: answer questions, \
+         explain, and analyze directly in the reply. Do not try to modify files, run \
+         commands, or otherwise act on the workspace; if the answer needs information \
+         you do not have, tell the user what to provide or check instead."
+    } else {
+        mode_instruction(mode)
+    };
+    let tool_rules = if chat || mode == "plan" {
+        let reason = if chat { "chat mode" } else { "plan mode" };
+        format!(
+            "This client has no tools in {reason}. Never print tool-call markup, \
+             function-call syntax or DSML tags such as <｜｜DSML｜｜ calls> or <｜｜DSML｜｜ invoke>; \
+             they are shown to the user as raw text. Answer in plain text, and if you need a file \
+             that is not already in the context, ask the user to open or paste it."
+        )
+    } else {
+        "You have tools: Bash, Read, Write, Edit, Glob and Grep. Bash runs in the active project; \
+         the file tools can reach every project in this workspace. Use them to inspect and change \
+         the code instead of asking the user to run commands or paste files. When a Skill tool is \
+         offered, call it with a skill name to load that instruction pack and then follow it. \
+         Tools whose names start with `mcp__` come from connected MCP servers; their descriptions \
+         say what they do. Commands must \
+         be non-interactive. Never print tool-call markup, \
          function-call syntax or DSML tags such as <｜｜DSML｜｜ calls> or <｜｜DSML｜｜ invoke>; \
-         they are shown to the user as raw text. Answer in plain text, and if you need a file \
-         that is not already in the context, ask the user to open or paste it."
+         emit real tool calls through the tool interface instead. Work in small verifiable \
+         steps, keep going until the task is done, then summarize what changed and how you \
+         verified it."
+            .to_owned()
+    };
+    let mut parts = vec![
+        mode_line.to_owned(),
+        tool_rules,
+        "The history can contain several user messages in a row when an earlier turn was \
+         interrupted. Only the final user message is the current request; messages carrying the \
+         [Interrupted request] note are context, not instructions."
             .to_owned(),
     ];
     if !context.is_empty() {
@@ -302,6 +375,11 @@ fn history_tokens(history: &[HistoryEntry], prompt: &str, system: &str) -> usize
             .sum::<usize>()
 }
 /// Context is compressed before a request reaches this size.
+/// Safety stop for the tool loop. A long, real task can need dozens of calls;
+/// the cap only keeps a runaway loop from spending tokens forever.
+const MAX_TOOL_ROUNDS: usize = 64;
+/// How long a manual-mode tool call waits for the user's decision.
+const TOOL_APPROVAL_TIMEOUT_SECS: u64 = 600;
 const COMPACT_AT_TOKENS: usize = 90_000;
 /// Recent messages kept verbatim when compressing older ones.
 const COMPACT_KEEP_TOKENS: usize = 12_000;
@@ -323,7 +401,7 @@ fn stored_role(role: &str) -> ChatRole {
 }
 /// Unsummarized messages of a stored conversation, oldest first.
 fn history_entries(conversation: &Conversation) -> Vec<HistoryEntry> {
-    conversation
+    let mut entries: Vec<HistoryEntry> = conversation
         .messages
         .iter()
         .filter(|message| message.id > conversation.summary_upto)
@@ -338,6 +416,7 @@ fn history_entries(conversation: &Conversation) -> Vec<HistoryEntry> {
                 } else {
                     message.content.clone()
                 },
+                blocks: stored_blocks(&message.blocks),
                 attachments: message
                     .attachments
                     .iter()
@@ -345,7 +424,39 @@ fn history_entries(conversation: &Conversation) -> Vec<HistoryEntry> {
                     .collect(),
             },
         })
-        .collect()
+        .collect();
+    mark_interrupted_requests(&mut entries);
+    entries
+}
+/// Suffix added to user messages whose turn never produced an answer.
+const INTERRUPTED_NOTE: &str = "\n\n[Interrupted request: this message never received a reply because \
+     the turn was stopped. Keep it as context only; do not execute it unless the latest user \
+     message asks for it.]";
+/// Flags user messages that never got an answer: a following user message or
+/// the end of the stored history means the turn was interrupted (app closed,
+/// request failed). Without the flag a model receiving several user messages in
+/// a row executes the stale ones instead of the newest prompt.
+fn mark_interrupted_requests(entries: &mut [HistoryEntry]) {
+    for index in 0..entries.len() {
+        if entries[index].message.role != ChatRole::User {
+            continue;
+        }
+        let answered = matches!(
+            entries.get(index + 1),
+            Some(next) if next.message.role == ChatRole::Assistant
+        );
+        if !answered {
+            entries[index].message.content.push_str(INTERRUPTED_NOTE);
+        }
+    }
+}
+/// Parses the tool blocks stored with a message. A damaged or legacy row
+/// degrades to plain text rather than failing the whole turn.
+fn stored_blocks(raw: &str) -> Vec<ContentBlock> {
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<ContentBlock>>(raw).unwrap_or_default()
 }
 /// Splits unsummarized history into `[prefix to summarize][verbatim tail]`.
 /// Returns the tail start index and the id of the last summarized message.
@@ -388,13 +499,12 @@ fn summarize_system(previous: &str) -> String {
 async fn collect_turn(
     provider: &Arc<dyn Provider>,
     request: ProviderRequest,
+    cancel: CancellationToken,
 ) -> std::result::Result<(String, bool, u64, u64), muxi_provider::ProviderError> {
     let provider = provider.clone();
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let task = tauri::async_runtime::spawn(async move {
-        provider
-            .stream_turn(request, tx, CancellationToken::new())
-            .await
+        provider.stream_turn(request, tx, cancel).await
     });
     let mut text = String::new();
     let mut finished = false;
@@ -1613,7 +1723,7 @@ fn provider(
     }
 }
 #[tauri::command(async)]
-fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap> {
+fn bootstrap(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Bootstrap> {
     let inner = state.inner.lock().map_err(err)?;
     let workspaces = inner
         .workspaces
@@ -1665,9 +1775,20 @@ fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap> {
             input: 0,
             output: 0,
         });
+    let active_index = inner.active;
+    drop(inner);
+    // Connect the configured MCP servers once, in the background, so the
+    // first prompt already sees their tools.
+    if !state
+        .mcp_started
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(connect_mcp_on_startup(handle));
+    }
     Ok(Bootstrap {
         workspaces,
-        active: inner.active,
+        active: active_index,
         provider: label,
         model,
         models,
@@ -1738,6 +1859,282 @@ fn delete_agent_route(state: State<'_, AppState>, id: i64) -> Result<Vec<AgentRo
     store.delete(id).map_err(err)?;
     let routes = store.list().map_err(err)?;
     Ok(agent_route_views(&routes))
+}
+
+// --- Skills ---------------------------------------------------------------
+
+/// Roots of the active workspace, used to discover project skills.
+fn skill_roots(state: &AppState) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let inner = state.inner.lock().map_err(err)?;
+    let root = root(&inner)?.to_path_buf();
+    let linked = other_project_roots(&inner, &root)?;
+    Ok((root, linked))
+}
+
+#[tauri::command]
+fn skills_list(state: State<'_, AppState>) -> Result<Vec<skills::SkillView>> {
+    let (root, linked) = skill_roots(&state)?;
+    Ok(skills::Skills::discover(&root, &linked).views())
+}
+
+#[tauri::command]
+fn skills_create(name: String, description: String) -> Result<skills::SkillView> {
+    skills::create(&name, &description)
+}
+
+/// Opens the skill's `SKILL.md` in the default editor.
+#[tauri::command]
+fn skills_open(state: State<'_, AppState>, name: String) -> Result<()> {
+    let (root, linked) = skill_roots(&state)?;
+    open_skill(&skills::Skills::discover(&root, &linked), &name, false)
+}
+
+/// Shows the skill directory in the system file manager.
+#[tauri::command]
+fn skills_reveal(state: State<'_, AppState>, name: String) -> Result<()> {
+    let (root, linked) = skill_roots(&state)?;
+    open_skill(&skills::Skills::discover(&root, &linked), &name, true)
+}
+
+fn open_skill(skills: &skills::Skills, name: &str, directory: bool) -> Result<()> {
+    let view = skills
+        .views()
+        .into_iter()
+        .find(|view| view.name == name)
+        .ok_or("Skill not found")?;
+    if directory {
+        reveal(Path::new(&view.directory))
+    } else {
+        open_external(Path::new(&view.file))
+    }
+}
+
+// --- MCP ------------------------------------------------------------------
+
+const MAX_MCP_NAME: usize = 60;
+const MAX_MCP_ARGUMENTS: usize = 16;
+const MAX_MCP_ARGUMENT_CHARS: usize = 500;
+const MAX_MCP_PAIRS: usize = 32;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct McpServerInput {
+    id: Option<i64>,
+    name: String,
+    transport: Option<String>,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+    /// Key → value. An empty value keeps the stored secret for that key.
+    env: Option<std::collections::BTreeMap<String, String>>,
+    cwd: Option<String>,
+    url: Option<String>,
+    headers: Option<std::collections::BTreeMap<String, String>>,
+    enabled: Option<bool>,
+}
+
+fn mcp_configs(db: &Path) -> Result<Vec<mcp::McpConfig>> {
+    let store = McpServerStore::open(db).map_err(err)?;
+    let records = store.list().map_err(err)?;
+    Ok(records.iter().map(mcp::McpConfig::from_record).collect())
+}
+
+/// Builds the stored key/value list from the form. Empty values keep the
+/// existing secret so the UI never has to send it back.
+fn merge_pairs(
+    existing: &[(String, String)],
+    input: Option<std::collections::BTreeMap<String, String>>,
+) -> Vec<(String, String)> {
+    let Some(input) = input else {
+        return existing.to_vec();
+    };
+    input
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let key = key.trim().to_owned();
+            if key.is_empty() {
+                return None;
+            }
+            let value = if value.is_empty() {
+                existing
+                    .iter()
+                    .find(|(stored, _)| *stored == key)
+                    .map(|(_, stored)| stored.clone())
+                    .unwrap_or_default()
+            } else {
+                value
+            };
+            Some((key, value))
+        })
+        .take(MAX_MCP_PAIRS)
+        .collect()
+}
+
+fn pairs_json(pairs: &[(String, String)]) -> String {
+    let map: std::collections::BTreeMap<&str, &str> = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// The active project root, used as the default working directory for MCP
+/// servers that do not pin one.
+fn active_root_path(state: &AppState) -> Option<PathBuf> {
+    let inner = state.inner.lock().ok()?;
+    root(&inner).ok().map(Path::to_path_buf)
+}
+
+#[tauri::command(async)]
+async fn mcp_servers(state: State<'_, AppState>) -> Result<Vec<mcp::McpServerView>> {
+    let configs = mcp_configs(&state.db)?;
+    let mut hub = state.mcp.lock().await;
+    hub.sync_configs(configs);
+    Ok(hub.views())
+}
+
+#[tauri::command(async)]
+async fn mcp_save_server(
+    state: State<'_, AppState>,
+    server: McpServerInput,
+) -> Result<Vec<mcp::McpServerView>> {
+    let name = server.name.trim().to_owned();
+    if name.is_empty() {
+        return Err("MCP server name is empty".into());
+    }
+    if name.chars().count() > MAX_MCP_NAME {
+        return Err(format!(
+            "MCP server name is too long (limit {MAX_MCP_NAME} characters)"
+        ));
+    }
+    let transport = match server.transport.as_deref().unwrap_or("stdio") {
+        "stdio" => "stdio",
+        "http" => "http",
+        _ => return Err("Unknown MCP transport".into()),
+    };
+    let args = server.args.unwrap_or_default();
+    if args.len() > MAX_MCP_ARGUMENTS {
+        return Err(format!(
+            "Too many arguments (limit {MAX_MCP_ARGUMENTS})"
+        ));
+    }
+    if args.iter().any(|arg| arg.chars().count() > MAX_MCP_ARGUMENT_CHARS) {
+        return Err("An argument is too long".into());
+    }
+    let store = McpServerStore::open(&state.db).map_err(err)?;
+    let existing = match server.id {
+        Some(id) => Some(store.get(id).map_err(err)?.ok_or("MCP server not found")?),
+        None => None,
+    };
+    let existing_env = existing
+        .as_ref()
+        .map(|record| mcp::McpConfig::from_record(record).env)
+        .unwrap_or_default();
+    let existing_headers = existing
+        .as_ref()
+        .map(|record| mcp::McpConfig::from_record(record).headers)
+        .unwrap_or_default();
+    let env = merge_pairs(&existing_env, server.env);
+    let headers = merge_pairs(&existing_headers, server.headers);
+    let record = McpServerRecord {
+        id: server.id.unwrap_or(0),
+        name: name.clone(),
+        transport: transport.to_owned(),
+        command: server.command.unwrap_or_default().trim().to_owned(),
+        args: serde_json::to_string(&args).unwrap_or_else(|_| "[]".to_owned()),
+        env: pairs_json(&env),
+        cwd: server.cwd.unwrap_or_default().trim().to_owned(),
+        url: server.url.unwrap_or_default().trim().to_owned(),
+        headers: pairs_json(&headers),
+        enabled: server.enabled.unwrap_or(true),
+    };
+    let id = match server.id {
+        Some(id) => {
+            if !store.update(&record).map_err(err)? {
+                return Err("MCP server not found".into());
+            }
+            id
+        }
+        None => store.insert(&record).map_err(|error| {
+            if error.to_string().contains("UNIQUE") {
+                format!("An MCP server named `{name}` already exists")
+            } else {
+                err(error)
+            }
+        })?,
+    };
+    let configs = mcp_configs(&state.db)?;
+    let cwd = active_root_path(&state);
+    let mut hub = state.mcp.lock().await;
+    hub.sync_configs(configs);
+    if record.enabled {
+        let _ = hub.connect(id, cwd.as_deref()).await;
+    } else {
+        hub.disconnect(id);
+    }
+    Ok(hub.views())
+}
+
+#[tauri::command(async)]
+async fn mcp_delete_server(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<Vec<mcp::McpServerView>> {
+    let store = McpServerStore::open(&state.db).map_err(err)?;
+    store.delete(id).map_err(err)?;
+    let configs = mcp_configs(&state.db)?;
+    let mut hub = state.mcp.lock().await;
+    hub.disconnect(id);
+    hub.sync_configs(configs);
+    Ok(hub.views())
+}
+
+#[tauri::command(async)]
+async fn mcp_connect(state: State<'_, AppState>, id: i64) -> Result<Vec<mcp::McpServerView>> {
+    let configs = mcp_configs(&state.db)?;
+    let cwd = active_root_path(&state);
+    let mut hub = state.mcp.lock().await;
+    hub.sync_configs(configs);
+    let _ = hub.connect(id, cwd.as_deref()).await;
+    Ok(hub.views())
+}
+
+#[tauri::command(async)]
+async fn mcp_disconnect(state: State<'_, AppState>, id: i64) -> Result<Vec<mcp::McpServerView>> {
+    let mut hub = state.mcp.lock().await;
+    hub.disconnect(id);
+    Ok(hub.views())
+}
+
+#[tauri::command(async)]
+async fn mcp_tools(state: State<'_, AppState>, id: i64) -> Result<Vec<mcp::McpToolView>> {
+    let hub = state.mcp.lock().await;
+    Ok(hub.tools(id))
+}
+
+/// Connects the enabled servers in the background at startup so the first
+/// prompt already sees their tools.
+async fn connect_mcp_on_startup(app: tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let Ok(configs) = mcp_configs(&state.db) else {
+        return;
+    };
+    let cwd = active_root_path(&state);
+    let ids: Vec<i64> = configs
+        .iter()
+        .filter(|config| config.enabled)
+        .map(|config| config.id)
+        .collect();
+    {
+        let mut hub = state.mcp.lock().await;
+        hub.sync_configs(configs);
+    }
+    for id in ids {
+        let mut hub = state.mcp.lock().await;
+        let _ = hub.connect(id, cwd.as_deref()).await;
+        let views = hub.views();
+        drop(hub);
+        let _ = app.emit("mcp-status", views);
+    }
 }
 
 #[tauri::command]
@@ -3449,6 +3846,7 @@ fn send_prompt(
     state: State<'_, AppState>,
     prompt: String,
     mode: Option<String>,
+    app_mode: Option<String>,
     model: Option<String>,
     attachments: Option<Vec<AttachmentInput>>,
     agent: Option<String>,
@@ -3465,6 +3863,7 @@ fn send_prompt(
         return Err("Prompt is empty".into());
     }
     let mode = normalize_mode(mode.as_deref());
+    let app_mode = normalize_app_mode(app_mode.as_deref());
     let db = state.db.clone();
     let (
         provider,
@@ -3475,11 +3874,21 @@ fn send_prompt(
         history,
         summary,
         conversation_key,
+        workspace_root,
+        other_roots,
         marker,
+        skills,
     ) = {
         let mut inner = state.inner.lock().map_err(err)?;
         if inner.busy {
             return Err("A request is in progress".into());
+        }
+        // Nothing is running, so a leftover marker from a stop clicked while
+        // idle would otherwise cancel this turn before it starts.
+        if let Ok(mut slot) = state.turn_cancel.lock()
+            && slot.as_ref().map(|(owner, _)| *owner) == Some(STOP_PLACEHOLDER)
+        {
+            *slot = None;
         }
         let workspace_root = root(&inner)?.to_path_buf();
         let (p, _, m) = provider(&workspace_root, &db, model_choice.as_deref())?;
@@ -3487,7 +3896,13 @@ fn send_prompt(
         let context = workspace_context(&workspace_root, &projects);
         let other_roots = other_project_roots(&inner, &workspace_root)?;
         let memory = memory::load_for(&workspace_root, &other_roots);
-        let system_base = build_system(mode, &context, &memory, "");
+        let skills = skills::Skills::discover(&workspace_root, &other_roots);
+        let mut system_base = build_system(mode, &context, &memory, "", app_mode);
+        let skill_index = skills.index_section();
+        if !skill_index.is_empty() {
+            system_base.push_str("\n\n");
+            system_base.push_str(&skill_index);
+        }
         let conversation_key = PathBuf::from(active_workspace_key(&inner)?);
         let store = ConversationStore::open(&db).map_err(err)?;
         let conversation = store.load(&conversation_key).map_err(err)?;
@@ -3552,6 +3967,16 @@ fn send_prompt(
             inner.response.clear();
             (prompt, attachments, history, summary, marker)
         };
+        // A leading `/skill` token loads that skill's instructions into the
+        // system prompt and leaves the rest of the message as the request.
+        let mut prompt = prompt;
+        if let Some((skill_name, rest)) = skills.slash(&prompt)
+            && let Some(section) = skills.body(&skill_name)
+        {
+            system_base.push_str("\n\nThe user invoked this skill explicitly:\n\n");
+            system_base.push_str(&section);
+            prompt = rest;
+        }
         inner.busy = true;
         (
             p,
@@ -3562,9 +3987,29 @@ fn send_prompt(
             history,
             summary,
             conversation_key,
+            workspace_root,
+            other_roots,
             marker,
+            skills,
         )
     };
+    // A turn can be stopped from the composer while it streams: the token is
+    // handed to the provider, to every tool wait, and kept so `stop_turn` can
+    // reach it.
+    let turn = state
+        .turn_seq
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .wrapping_add(1);
+    let cancel = CancellationToken::new();
+    if let Ok(mut slot) = state.turn_cancel.lock() {
+        // A stop clicked while this command was still setting up is honoured
+        // here, so the turn ends before it streams anything.
+        let stopped_during_setup = slot.as_ref().map(|(owner, _)| *owner) == Some(STOP_PLACEHOLDER);
+        *slot = Some((turn, cancel.clone()));
+        if stopped_during_setup {
+            cancel.cancel();
+        }
+    }
     tauri::async_runtime::spawn(async move {
         let mut history = history;
         let mut summary = summary;
@@ -3579,6 +4024,7 @@ fn send_prompt(
                 "turn-event",
                 TurnEvent {
                     kind: "compacting",
+                    tool: None,
                     text: None,
                     input_tokens: None,
                     output_tokens: None,
@@ -3590,6 +4036,9 @@ fn send_prompt(
                 .map(|entry| ChatMessage {
                     role: entry.message.role,
                     content: entry.message.content.clone(),
+                    // Summaries are plain text: tool blocks stay in the
+                    // transcript, where the model reads them verbatim.
+                    blocks: Vec::new(),
                     // Summarizing does not need image bytes; text files are
                     // cheap and carry the information the summary should keep.
                     attachments: entry
@@ -3607,8 +4056,9 @@ fn send_prompt(
                 attachments: Vec::new(),
                 system: Some(summarize_system(&summary)),
                 history: prefix,
+                tools: Vec::new(),
             };
-            let compaction = collect_turn(&provider, request).await;
+            let compaction = collect_turn(&provider, request, cancel.clone()).await;
             if let Ok((_, _, usage_input, usage_output)) = &compaction
                 && (*usage_input > 0 || *usage_output > 0)
                 && let Ok(store) = ConversationStore::open(&db)
@@ -3627,6 +4077,7 @@ fn send_prompt(
                         "turn-event",
                         TurnEvent {
                             kind: "compacted",
+                            tool: None,
                             text: Some(text),
                             input_tokens: None,
                             output_tokens: None,
@@ -3635,16 +4086,21 @@ fn send_prompt(
                     );
                 }
                 _ => {
-                    let _ = app.emit(
-                        "turn-event",
-                        TurnEvent {
-                            kind: "compaction_failed",
-                            text: None,
-                            input_tokens: None,
-                            output_tokens: None,
-                            message_id: None,
-                        },
-                    );
+                    // A user stop is not a compaction failure; the main loop
+                    // reports the stop instead.
+                    if !cancel.is_cancelled() {
+                        let _ = app.emit(
+                            "turn-event",
+                            TurnEvent {
+                                kind: "compaction_failed",
+                                tool: None,
+                                text: None,
+                                input_tokens: None,
+                                output_tokens: None,
+                                message_id: None,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -3660,67 +4116,360 @@ fn send_prompt(
             system.push_str("\n\n");
             system.push_str(&agent_system_section(agent));
         }
-        let request = ProviderRequest {
-            model,
-            prompt: prompt.clone(),
-            attachments,
-            system: Some(system),
-            history: history.iter().map(|entry| entry.message.clone()).collect(),
+        let tool_definitions = if mode == "plan" || app_mode == "chat" {
+            Vec::new()
+        } else {
+            let mut definitions = tools::definitions();
+            if !skills.is_empty() {
+                definitions.push(tools::skill_definition());
+            }
+            let mcp_definitions = app.state::<AppState>().mcp.lock().await.definitions();
+            definitions.extend(mcp_definitions);
+            definitions
         };
-        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-        let task = tauri::async_runtime::spawn(async move {
-            provider
-                .stream_turn(request, tx, CancellationToken::new())
-                .await
-        });
+        let mut messages: Vec<ChatMessage> = history
+            .iter()
+            .map(|entry| entry.message.clone())
+            .collect();
+        // Tool calls and their results, in execution order, persisted with the
+        // reply so the transcript survives restarts.
+        let mut transcript: Vec<ContentBlock> = Vec::new();
         let mut response = String::new();
-        let mut finished = false;
+        let mut step_prompt = prompt;
+        let mut step_attachments = attachments;
+        let mut completed = false;
+        let mut stopped = false;
         let mut usage_input = 0u64;
         let mut usage_output = 0u64;
-        while let Some(event) = rx.recv().await {
-            let event = match event {
-                ProviderEvent::TextDelta(text) => {
-                    response.push_str(&text);
-                    Some(TurnEvent {
-                        kind: "text",
-                        text: Some(text),
+        let mut rounds = 0usize;
+        while rounds < MAX_TOOL_ROUNDS {
+            rounds += 1;
+            let request = ProviderRequest {
+                model: model.clone(),
+                prompt: std::mem::take(&mut step_prompt),
+                attachments: std::mem::take(&mut step_attachments),
+                system: Some(system.clone()),
+                history: messages.clone(),
+                tools: tool_definitions.clone(),
+            };
+            let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+            let provider = provider.clone();
+            let cancel_round = cancel.clone();
+            let task = tauri::async_runtime::spawn(async move {
+                provider
+                    .stream_turn(request, tx, cancel_round)
+                    .await
+            });
+            let mut step_text = String::new();
+            let mut calls: Vec<(String, String, serde_json::Value)> = Vec::new();
+            let mut stop_reason = None;
+            let mut saw_finished = false;
+            let mut stream_cancelled = false;
+            loop {
+                let event = tokio::select! {
+                    // Stop waiting as soon as the user asks; the provider is
+                    // aborted below if it has not noticed the token yet.
+                    biased;
+                    _ = cancel.cancelled() => { stream_cancelled = true; break; }
+                    event = rx.recv() => event,
+                };
+                let Some(event) = event else { break };
+                match event {
+                    ProviderEvent::TextDelta(text) => {
+                        step_text.push_str(&text);
+                        let _ = app.emit(
+                            "turn-event",
+                            TurnEvent {
+                                kind: "text",
+                                tool: None,
+                                text: Some(text),
+                                input_tokens: None,
+                                output_tokens: None,
+                                message_id: None,
+                            },
+                        );
+                    }
+                    ProviderEvent::ToolCall(ContentBlock::ToolUse { id, name, input }) => {
+                        calls.push((id, name, input));
+                    }
+                    ProviderEvent::Usage {
+                        input_tokens,
+                        output_tokens,
+                    } => {
+                        usage_input = usage_input.max(input_tokens);
+                        usage_output = usage_output.max(output_tokens);
+                        let _ = app.emit(
+                            "turn-event",
+                            TurnEvent {
+                                kind: "usage",
+                                tool: None,
+                                text: None,
+                                input_tokens: Some(input_tokens),
+                                output_tokens: Some(output_tokens),
+                                message_id: None,
+                            },
+                        );
+                    }
+                    ProviderEvent::Finished {
+                        stop_reason: reason,
+                    } => {
+                        saw_finished = true;
+                        stop_reason = Some(reason);
+                    }
+                    _ => {}
+                }
+            }
+            if stream_cancelled || cancel.is_cancelled() {
+                stopped = true;
+                task.abort();
+            }
+            let streamed = task.await;
+            if stopped {
+                break;
+            }
+            if !matches!(streamed, Ok(Ok(()))) || !saw_finished {
+                break;
+            }
+            response.push_str(&step_text);
+            if stop_reason != Some(StopReason::ToolUse) || calls.is_empty() {
+                completed = true;
+                break;
+            }
+            // The assistant message that asked for the tools, then one user
+            // message carrying every result: the shape the API expects.
+            let mut assistant_blocks: Vec<ContentBlock> = Vec::new();
+            if !step_text.is_empty() {
+                assistant_blocks.push(ContentBlock::Text(step_text.clone()));
+            }
+            for (id, name, input) in &calls {
+                let block = ContentBlock::ToolUse {
+                    id: id.clone(),
+                    name: name.clone(),
+                    input: input.clone(),
+                };
+                assistant_blocks.push(block.clone());
+                transcript.push(block);
+            }
+            messages.push(ChatMessage {
+                role: ChatRole::Assistant,
+                content: step_text,
+                blocks: assistant_blocks,
+                attachments: Vec::new(),
+            });
+            let mut results: Vec<ContentBlock> = Vec::new();
+            for (id, name, input) in calls {
+                if cancel.is_cancelled() {
+                    stopped = true;
+                    break;
+                }
+                let event = |requires_approval: bool| TurnEvent {
+                    kind: "tool_request",
+                    tool: Some(ToolEvent {
+                        id: id.clone(),
+                        name: name.clone(),
+                        input: input.clone(),
+                        output: None,
+                        is_error: None,
+                        requires_approval: Some(requires_approval),
+                    }),
+                    text: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    message_id: None,
+                };
+                let approved = match mode {
+                    "auto" => {
+                        let _ = app.emit("turn-event", event(false));
+                        true
+                    }
+                    "manual" => {
+                        let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
+                        if let Ok(mut gates) = app.state::<AppState>().tool_gates.lock() {
+                            gates.insert(id.clone(), gate_tx);
+                        }
+                        let _ = app.emit("turn-event", event(true));
+                        let decision = tokio::select! {
+                            _ = cancel.cancelled() => false,
+                            result = tokio::time::timeout(
+                                std::time::Duration::from_secs(TOOL_APPROVAL_TIMEOUT_SECS),
+                                gate_rx,
+                            ) => result
+                                .ok()
+                                .and_then(std::result::Result::ok)
+                                .unwrap_or(false),
+                        };
+                        if let Ok(mut gates) = app.state::<AppState>().tool_gates.lock() {
+                            gates.remove(&id);
+                        }
+                        if cancel.is_cancelled() {
+                            stopped = true;
+                            break;
+                        }
+                        decision
+                    }
+                    // Plan mode never offers tools; anything that slips
+                    // through there is denied rather than run unasked.
+                    _ => false,
+                };
+                if !approved {
+                    let _ = app.emit(
+                        "turn-event",
+                        TurnEvent {
+                            kind: "tool_denied",
+                            tool: Some(ToolEvent {
+                                id: id.clone(),
+                                name: name.clone(),
+                                input: input.clone(),
+                                output: None,
+                                is_error: Some(true),
+                                requires_approval: None,
+                            }),
+                            text: None,
+                            input_tokens: None,
+                            output_tokens: None,
+                            message_id: None,
+                        },
+                    );
+                    results.push(ContentBlock::ToolResult {
+                        tool_use_id: id,
+                        content: "The user denied this tool call.".to_owned(),
+                        is_error: true,
+                    });
+                    continue;
+                }
+                let root = workspace_root.clone();
+                let extras = other_roots.clone();
+                let exec_name = name.clone();
+                let exec_input = input.clone();
+                let outcome = tokio::select! {
+                    outcome = async {
+                        if exec_name == "Skill" {
+                    // Skills are plain files: read the requested pack, which
+                    // already caps its length.
+                    let skill_name = exec_input
+                        .get("skill")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let skills = skills.clone();
+                    tokio::task::spawn_blocking(move || match skills.body(&skill_name) {
+                        Some(text) => tools::ToolOutput::ok(text),
+                        None => tools::ToolOutput::failed(format!("unknown skill `{skill_name}`")),
+                    })
+                    .await
+                    .unwrap_or_else(|error| tools::ToolOutput {
+                        text: format!("tool failed to run: {error}"),
+                        is_error: true,
+                    })
+                } else if exec_name.starts_with("mcp__") {
+                    // Resolve to a live client first, then call without the
+                    // hub lock: MCP round trips can take a while.
+                    let state = app.state::<AppState>();
+                    let target = {
+                        let hub = state.mcp.lock().await;
+                        hub.client_for(&exec_name)
+                    };
+                    match target {
+                        Some((client, raw)) => match client.call_tool(&raw, &exec_input).await {
+                            Ok((text, is_error)) => tools::ToolOutput { text, is_error },
+                            Err(error) => tools::ToolOutput::failed(error),
+                        },
+                        None => tools::ToolOutput::failed(format!(
+                            "MCP tool `{exec_name}` is not available"
+                        )),
+                    }
+                } else {
+                    tokio::task::spawn_blocking(move || {
+                        tools::execute(&root, &extras, &exec_name, &exec_input)
+                    })
+                    .await
+                    .unwrap_or_else(|error| tools::ToolOutput {
+                        text: format!("tool failed to run: {error}"),
+                        is_error: true,
+                    })
+                        }
+                    } => outcome,
+                    // Tools cannot be aborted midway; stop waiting for this
+                    // one and drop whatever it returns.
+                    _ = cancel.cancelled() => {
+                        stopped = true;
+                        break;
+                    }
+                };
+                let _ = app.emit(
+                    "turn-event",
+                    TurnEvent {
+                        kind: "tool_result",
+                        tool: Some(ToolEvent {
+                            id: id.clone(),
+                            name: name.clone(),
+                            input: input.clone(),
+                            output: Some(outcome.text.clone()),
+                            is_error: Some(outcome.is_error),
+                            requires_approval: None,
+                        }),
+                        text: None,
                         input_tokens: None,
                         output_tokens: None,
                         message_id: None,
-                    })
-                }
-                ProviderEvent::Usage {
-                    input_tokens,
-                    output_tokens,
-                } => {
-                    usage_input = usage_input.max(input_tokens);
-                    usage_output = usage_output.max(output_tokens);
-                    Some(TurnEvent {
-                        kind: "usage",
-                        text: None,
-                        input_tokens: Some(input_tokens),
-                        output_tokens: Some(output_tokens),
-                        message_id: None,
-                    })
-                }
-                ProviderEvent::Finished { .. } => {
-                    finished = true;
-                    None
-                }
-                _ => None,
-            };
-            if let Some(event) = event {
-                let _ = app.emit("turn-event", event);
+                    },
+                );
+                results.push(ContentBlock::ToolResult {
+                    tool_use_id: id,
+                    content: outcome.text,
+                    is_error: outcome.is_error,
+                });
             }
+            if stopped {
+                break;
+            }
+            for result in &results {
+                transcript.push(result.clone());
+            }
+            messages.push(ChatMessage {
+                role: ChatRole::User,
+                content: String::new(),
+                blocks: results,
+                attachments: Vec::new(),
+            });
         }
-        let result = task.await;
-        let completed = matches!(result, Ok(Ok(()))) && finished;
+        if !completed && rounds >= MAX_TOOL_ROUNDS {
+            // Out of rounds while still working: keep everything done so far
+            // and let the user ask for the rest instead of reporting a
+            // provider failure after real progress.
+            response.push_str(&format!(
+                "\n\n[Stopped after {MAX_TOOL_ROUNDS} tool rounds. Send “continue” to keep going.]"
+            ));
+            completed = true;
+        }
         // The ANSI decoder already filters markup; this guards providers that
         // deliver deltas through another path.
         let response = tool_markup::strip(&response);
+        // A stopped turn keeps what it already produced, but only complete
+        // tool pairs: an unanswered tool call would make the next request
+        // invalid.
+        if stopped {
+            match transcript
+                .iter()
+                .rposition(|block| matches!(block, ContentBlock::ToolResult { .. }))
+            {
+                Some(last) => transcript.truncate(last + 1),
+                None => transcript.clear(),
+            }
+        }
+        let answered = completed
+            || (stopped && (!response.trim().is_empty() || !transcript.is_empty()));
         let mut message_id = None;
-        if completed && let Ok(store) = ConversationStore::open(&db) {
-            message_id = store.append(&conversation_key, "assistant", &response).ok();
+        if answered && let Ok(store) = ConversationStore::open(&db) {
+            message_id = if transcript.is_empty() {
+                store.append(&conversation_key, "assistant", &response).ok()
+            } else {
+                let blocks =
+                    serde_json::to_string(&transcript).unwrap_or_else(|_| "[]".to_owned());
+                store
+                    .append_turn(&conversation_key, "assistant", &response, &blocks, &[])
+                    .ok()
+            };
         }
         // Failed or interrupted turns still consume tokens the provider
         // reported, so the totals are stored before the terminal event.
@@ -3729,15 +4478,28 @@ fn send_prompt(
                 let _ = store.add_token_usage(usage_input, usage_output);
             }
         }
-        if let Ok(mut inner) = app.state::<AppState>().inner.lock() {
+        let state = app.state::<AppState>();
+        if let Ok(mut inner) = state.inner.lock() {
             inner.response = response;
             inner.busy = false;
         }
-        let kind = if completed { "finished" } else { "error" };
+        if let Ok(mut slot) = state.turn_cancel.lock()
+            && slot.as_ref().map(|(owner, _)| *owner) == Some(turn)
+        {
+            *slot = None;
+        }
+        let kind = if stopped {
+            "stopped"
+        } else if completed {
+            "finished"
+        } else {
+            "error"
+        };
         let _ = app.emit(
             "turn-event",
             TurnEvent {
                 kind,
+                tool: None,
                 text: if kind == "error" {
                     Some("Provider request failed".into())
                 } else {
@@ -3750,6 +4512,95 @@ fn send_prompt(
         );
     });
     Ok(marker)
+}
+/// Marks a stop request that arrived before the turn installed its token.
+const STOP_PLACEHOLDER: u64 = u64::MAX;
+
+/// Stops the running turn: the provider stream ends, pending tool waits are
+/// released, and the UI receives a terminal `stopped` event.
+#[tauri::command]
+fn stop_turn(state: State<'_, AppState>) -> Result<()> {
+    let mut slot = state.turn_cancel.lock().map_err(err)?;
+    match slot.as_ref().map(|(owner, _)| *owner) {
+        Some(owner) if owner != STOP_PLACEHOLDER => {
+            if let Some((_, token)) = slot.as_ref() {
+                token.cancel();
+            }
+        }
+        // No turn has its token in place yet (the send command may still be
+        // setting up): leave a marker the turn adopts when it installs one.
+        _ if slot.is_none() => *slot = Some((STOP_PLACEHOLDER, CancellationToken::new())),
+        _ => {}
+    }
+    Ok(())
+}
+/// Resolves a manual-mode tool call waiting for the user. Unknown or already
+/// resolved ids are ignored, so a double click cannot approve twice.
+#[tauri::command]
+fn approve_tool(state: State<'_, AppState>, tool_id: String, approved: bool) -> Result<()> {
+    let sender = state.tool_gates.lock().map_err(err)?.remove(&tool_id);
+    if let Some(sender) = sender {
+        let _ = sender.send(approved);
+    }
+    Ok(())
+}
+/// Flashes the taskbar button (and restores a minimized window) so an approval
+/// requested while the user is in another app is noticed.
+#[tauri::command]
+fn request_attention(app: tauri::AppHandle) -> Result<()> {
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
+        let _ = window.show();
+        let _ = window.unminimize();
+    }
+    window
+        .request_user_attention(Some(tauri::UserAttentionType::Critical))
+        .map_err(err)?;
+    Ok(())
+}
+/// Brings the main window back from the tray.
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+/// Adds the tray icon: left click reopens the window, right click offers
+/// "open" and "quit". Closing the window only hides it, so work in progress
+/// keeps running until the tray menu quits for real.
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let open = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 Muxi", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut builder = TrayIconBuilder::with_id("main")
+        .tooltip("Muxi")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
 }
 fn main() {
     let db = directories::BaseDirs::new()
@@ -3770,6 +4621,20 @@ fn main() {
         .unwrap_or_default();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            setup_tray(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Only the main window minimizes to the tray; the source-control
+            // window still closes normally.
+            if window.label() == "main"
+                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .manage(AppState {
             inner: Mutex::new(Inner {
                 workspaces,
@@ -3782,6 +4647,11 @@ fn main() {
             }),
             db,
             terminals: Arc::new(terminal::TerminalManager::default()),
+            tool_gates: Mutex::new(HashMap::new()),
+            mcp: tokio::sync::Mutex::new(mcp::McpHub::default()),
+            mcp_started: std::sync::atomic::AtomicBool::new(false),
+            turn_cancel: Mutex::new(None),
+            turn_seq: std::sync::atomic::AtomicU64::new(0),
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
@@ -3789,6 +4659,16 @@ fn main() {
             agent_routes,
             save_agent_route,
             delete_agent_route,
+            skills_list,
+            skills_create,
+            skills_open,
+            skills_reveal,
+            mcp_servers,
+            mcp_save_server,
+            mcp_delete_server,
+            mcp_connect,
+            mcp_disconnect,
+            mcp_tools,
             create_workspace,
             delete_workspace,
             switch_workspace,
@@ -3829,8 +4709,13 @@ fn main() {
             read_document,
             save_file,
             send_prompt,
+            stop_turn,
+            approve_tool,
+            request_attention,
             rewind_list,
-            rewind_apply
+            rewind_apply,
+            voice::voice_listen,
+            voice::voice_cancel
         ])
         .run(tauri::generate_context!())
         .expect("desktop application");
@@ -3849,19 +4734,41 @@ mod tests {
     }
 
     #[test]
+    fn unknown_app_modes_fall_back_to_programmer() {
+        assert_eq!(normalize_app_mode(None), "programmer");
+        assert_eq!(normalize_app_mode(Some("bogus")), "programmer");
+        assert_eq!(normalize_app_mode(Some("chat")), "chat");
+        assert_eq!(normalize_app_mode(Some("agent")), "agent");
+        assert_eq!(normalize_app_mode(Some("programmer")), "programmer");
+    }
+
+    #[test]
     fn composed_system_carries_mode_memory_and_summary() {
-        let auto = build_system("auto", "", "", "");
+        let auto = build_system("auto", "", "", "", "programmer");
         assert!(auto.contains("Mode: auto"));
-        let plan = build_system("plan", "workspace context", "", "");
+        let plan = build_system("plan", "workspace context", "", "", "programmer");
         assert!(plan.contains("Mode: plan"));
         assert!(plan.contains("Do not modify files"));
         assert!(plan.contains("workspace context"));
-        let manual = build_system("manual", "", "Use tabs.", "Earlier work.");
+        let manual = build_system("manual", "", "Use tabs.", "Earlier work.", "programmer");
         assert!(manual.contains("Mode: manual"));
         assert!(manual.contains("wait for approval"));
         assert!(manual.contains("Use tabs."));
         assert!(manual.contains("Earlier work."));
-        assert!(!build_system("auto", "", "", "").contains("Compressed summary"));
+        assert!(!build_system("auto", "", "", "", "programmer").contains("Compressed summary"));
+    }
+
+    #[test]
+    fn chat_app_mode_omits_tools_but_agent_keeps_them() {
+        let chat = build_system("manual", "", "", "", "chat");
+        assert!(chat.contains("no tools in chat mode"));
+        assert!(chat.contains("Session mode: chat"));
+        assert!(!chat.contains("You have tools"));
+        let agent = build_system("manual", "", "", "", "agent");
+        assert!(agent.contains("Mode: manual"));
+        assert!(agent.contains("You have tools"));
+        let programmer = build_system("plan", "", "", "", "programmer");
+        assert!(programmer.contains("no tools in plan mode"));
     }
 
     #[test]
@@ -3870,6 +4777,7 @@ mod tests {
             id,
             role: role.to_owned(),
             content: content.to_owned(),
+            blocks: "[]".to_owned(),
             attachments: Vec::new(),
             created_at: 0,
         };
@@ -3920,6 +4828,32 @@ mod tests {
     }
 
     #[test]
+    fn unanswered_user_messages_are_flagged() {
+        let entry = |id, role, content: &str| HistoryEntry {
+            id,
+            message: ChatMessage {
+                role,
+                content: content.to_owned(),
+                blocks: Vec::new(),
+                attachments: Vec::new(),
+            },
+        };
+        let mut messages = vec![
+            entry(1, ChatRole::User, "stale ask"),
+            entry(2, ChatRole::User, "another stale ask"),
+            entry(3, ChatRole::User, "answered ask"),
+            entry(4, ChatRole::Assistant, "answer"),
+            entry(5, ChatRole::User, "interrupted tail"),
+        ];
+        mark_interrupted_requests(&mut messages);
+        assert!(messages[0].message.content.ends_with(INTERRUPTED_NOTE));
+        assert!(messages[1].message.content.ends_with(INTERRUPTED_NOTE));
+        assert_eq!(messages[2].message.content, "answered ask");
+        assert_eq!(messages[3].message.content, "answer");
+        assert!(messages[4].message.content.ends_with(INTERRUPTED_NOTE));
+    }
+
+    #[test]
     fn token_estimate_counts_wide_characters() {
         assert_eq!(estimate_tokens("abcdefgh"), 2);
         assert_eq!(estimate_tokens("中文字符"), 4);
@@ -3934,6 +4868,7 @@ mod tests {
             message: ChatMessage {
                 role,
                 content,
+                blocks: Vec::new(),
                 attachments: Vec::new(),
             },
         };
@@ -4004,7 +4939,7 @@ mod tests {
             !context.contains("node_modules"),
             "dependency directories are skipped"
         );
-        let system = build_system("auto", &context, "", "");
+        let system = build_system("auto", &context, "", "", "programmer");
         assert!(system.contains("one product developed together"));
         assert!(system.contains("Mode: auto"));
 
@@ -4566,6 +5501,7 @@ mod tests {
                 id: 1,
                 role: "user".into(),
                 content: "first".into(),
+                blocks: "[]".to_owned(),
                 attachments: Vec::new(),
                 created_at: 0,
             },
@@ -4573,6 +5509,7 @@ mod tests {
                 id: 2,
                 role: "assistant".into(),
                 content: "answer".into(),
+                blocks: "[]".to_owned(),
                 attachments: Vec::new(),
                 created_at: 0,
             },
@@ -4580,6 +5517,7 @@ mod tests {
                 id: 3,
                 role: "user".into(),
                 content: "second".into(),
+                blocks: "[]".to_owned(),
                 attachments: Vec::new(),
                 created_at: 0,
             },
@@ -4704,6 +5642,7 @@ mod tests {
                 id: 7,
                 role: "user".to_owned(),
                 content: "look".to_owned(),
+                blocks: "[]".to_owned(),
                 created_at: 0,
                 attachments: vec![
                     StoredAttachment {
@@ -4752,7 +5691,7 @@ mod tests {
         let section = agent_system_section("Always answer in Chinese.");
         assert!(section.contains("Custom instructions from the user"));
         assert!(section.ends_with("Always answer in Chinese."));
-        let mut system = build_system("manual", "", "", "");
+        let mut system = build_system("manual", "", "", "", "programmer");
         system.push_str("\n\n");
         system.push_str(&section);
         assert!(system.contains("Mode: manual"));
@@ -4768,6 +5707,7 @@ mod tests {
                 id: 3,
                 role: "assistant".to_owned(),
                 content: "Let me look.\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"Bash\">\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>".to_owned(),
+                blocks: "[]".to_owned(),
                 attachments: Vec::new(),
                 created_at: 0,
             }],
@@ -4778,9 +5718,12 @@ mod tests {
 
     #[test]
     fn system_prompt_forbids_tool_markup() {
-        let system = build_system("manual", "", "", "");
-        assert!(system.contains("no tools or function calling"), "{system}");
+        let system = build_system("manual", "", "", "", "programmer");
+        assert!(system.contains("Never print tool-call markup"), "{system}");
         assert!(system.contains("DSML"), "{system}");
+        assert!(system.contains("You have tools"), "{system}");
+        let plan = build_system("plan", "", "", "", "programmer");
+        assert!(plan.contains("no tools in plan mode"), "{plan}");
     }
 
     #[test]

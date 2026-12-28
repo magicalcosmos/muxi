@@ -60,14 +60,17 @@ async fn live_gateway_turn_completes() {
                     muxi_provider::ChatMessage {
                         role: muxi_provider::ChatRole::User,
                         content: "我们在讨论算术。".to_owned(),
+                        blocks: Vec::new(),
                         attachments: Vec::new(),
                     },
                     muxi_provider::ChatMessage {
                         role: muxi_provider::ChatRole::Assistant,
                         content: "好的。".to_owned(),
+                        blocks: Vec::new(),
                         attachments: Vec::new(),
                     },
                 ],
+                tools: Vec::new(),
             },
             tx,
             tokio_util::sync::CancellationToken::new(),

@@ -11,6 +11,23 @@
   <script src="app.js" defer></script>
 </head>
 <body>
+  <div id="boot-splash" class="boot-splash" aria-hidden="true">
+    <div class="boot-grid"></div>
+    <div class="boot-particles"></div>
+    <div class="boot-scan"></div>
+    <div class="boot-core">
+      <div class="boot-orbit">
+        <div class="boot-rings"><span></span><span></span><span></span></div>
+        <img class="boot-mark" src="brand.svg" alt="">
+      </div>
+      <div class="boot-word">MUXI</div>
+      <div class="boot-status" id="boot-status">INITIALIZING</div>
+      <div class="boot-track"><div class="boot-bar" id="boot-progress"></div></div>
+      <div class="boot-meta"><span>AGENT CORE</span><span id="boot-percent">0%</span></div>
+    </div>
+    <div class="boot-hud"><span class="tl"></span><span class="tr"></span><span class="bl"></span><span class="br"></span></div>
+    <div class="boot-foot"><span>MUXI // WORKSPACE OS</span><span>BOOT SEQUENCE</span></div>
+  </div>
   <div class="app">
     <aside class="sidebar">
       <div class="brand"><img class="brand-mark brand-img" src="brand.svg" alt=""><div><strong>MUXI</strong><small>WORKSPACE</small></div></div>
@@ -23,7 +40,7 @@
     </aside>
     <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-aria="resizeSidebar" data-i18n-title="resizeSidebarHint" aria-label="Resize sidebar" title="Drag to resize; arrow keys adjust; double-click resets"></div>
     <main class="main">
-      <header class="topbar"><div class="topbar-left"><button class="text-button top-terminal" id="sidebar-toggle" title="Hide sidebar" aria-label="Hide sidebar" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><div class="breadcrumbs"><span id="workspace-name">Workspace</span><span class="separator">/</span><strong id="header-file">Get started</strong></div></div><div class="top-actions"><button class="text-button top-terminal" id="terminal-button" data-i18n-title="openTerminal" data-i18n-aria="openTerminal" title="Open terminal" aria-label="Open terminal"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></button><button class="text-button top-terminal" id="scm-button" data-i18n-title="sourceControlToggle" data-i18n-aria="sourceControlToggle" title="Toggle source control" aria-label="Toggle source control"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6" r="2.2"/><circle cx="6.5" cy="18" r="2.2"/><circle cx="17.5" cy="9.5" r="2.2"/><path d="M6.5 8.2v7.6M8.7 6h4.3a2.3 2.3 0 0 1 2.3 2.3v.9"/></svg></button><button class="text-button top-terminal top-settings" id="settings-button" data-i18n-title="settings" data-i18n-aria="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button><button class="text-button" id="rewind-button">↶ <span data-i18n="rewind">Rewind</span></button><button class="primary small" id="save-button" disabled><span data-i18n="saveFile">Save file</span> <kbd>Ctrl S</kbd></button></div></header>
+      <header class="topbar"><div class="topbar-left"><button class="text-button top-terminal" id="sidebar-toggle" title="Hide sidebar" aria-label="Hide sidebar" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><div class="breadcrumbs"><span id="workspace-name">Workspace</span><span class="separator">/</span><strong id="header-file">Get started</strong></div></div><div class="top-actions"><select class="mode-select header-mode-select" id="app-mode-select" data-i18n-aria="appMode" data-i18n-title="appModeTitle" aria-label="Workspace mode" title="Workspace mode"><option value="chat" data-i18n="appModeChat">Chat</option><option value="agent" data-i18n="appModeAgent">Agent</option><option value="programmer" data-i18n="appModeProgrammer">Programmer</option></select><button class="text-button top-terminal" id="terminal-button" data-i18n-title="openTerminal" data-i18n-aria="openTerminal" title="Open terminal" aria-label="Open terminal"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></button><button class="text-button top-terminal" id="scm-button" data-i18n-title="sourceControlToggle" data-i18n-aria="sourceControlToggle" title="Toggle source control" aria-label="Toggle source control"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6" r="2.2"/><circle cx="6.5" cy="18" r="2.2"/><circle cx="17.5" cy="9.5" r="2.2"/><path d="M6.5 8.2v7.6M8.7 6h4.3a2.3 2.3 0 0 1 2.3 2.3v.9"/></svg></button><button class="text-button top-terminal top-settings" id="settings-button" data-i18n-title="settings" data-i18n-aria="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button><button class="text-button" id="rewind-button">↶ <span data-i18n="rewind">Rewind</span></button><button class="primary small" id="save-button" disabled><span data-i18n="saveFile">Save file</span> <kbd>Ctrl S</kbd></button></div></header>
       <div class="content">
         <section class="editor-panel" id="editor-panel" data-i18n-aria="editor" aria-label="File editor">
           <div class="panel-header"><div><span class="eyebrow">EDITOR</span><h1 id="editor-title">Your workspace</h1><p id="editor-path">Select a file to start editing.</p></div><div class="panel-actions"><span class="file-indicator" id="file-indicator">Ready</span><button class="outline-button format-button" id="format-button" type="button" data-i18n="formatCode" data-i18n-title="formatCode" data-i18n-aria="formatCode" title="Format code" aria-label="Format code" disabled>Format code</button><button class="icon-button panel-collapse" id="show-chat" type="button" data-i18n-title="showChat" data-i18n-aria="showChat" title="Show AI assistant" aria-label="Show AI assistant" hidden>«</button><button class="icon-button panel-collapse" id="collapse-editor" type="button" data-i18n-title="collapseEditor" data-i18n-aria="collapseEditor" title="Collapse editor" aria-label="Collapse editor">«</button></div></div>
@@ -67,6 +84,7 @@
           <div class="messages" id="messages" aria-live="polite"><div class="welcome"><img class="welcome-icon brand-img" src="brand.svg" alt=""><h2 data-i18n="welcomeTitle">Hi, how can I help?</h2><p data-i18n="welcomeHint">Ask questions, explore code, or build something together.</p></div></div>
           <form id="prompt-form" class="composer">
             <div id="mention-menu" class="mention-menu" role="listbox" data-i18n-aria="fileMentions" aria-label="File mentions" hidden></div>
+            <div id="slash-menu" class="mention-menu slash-menu" role="listbox" data-i18n-aria="skillMentions" aria-label="Skills" hidden></div>
             <div id="attachments" class="attachments" hidden data-i18n-aria="attachments" aria-label="Attachments"></div>
             <label class="sr-only" for="prompt" data-i18n="inputMessage">Message</label>
             <textarea id="prompt" rows="2" data-i18n-placeholder="promptPlaceholder" placeholder="Ask, create, or start a task. @ to attach project files." aria-autocomplete="list" aria-controls="mention-menu" aria-expanded="false" required></textarea>
@@ -205,6 +223,8 @@
           <button class="settings-nav-item active" id="settings-tab-general" type="button" role="tab" aria-selected="true" aria-controls="settings-pane-general" data-settings-section="general" data-i18n="settingsGeneral">General</button>
           <button class="settings-nav-item" id="settings-tab-appearance" type="button" role="tab" aria-selected="false" aria-controls="settings-pane-appearance" tabindex="-1" data-settings-section="appearance" data-i18n="settingsAppearance">Appearance</button>
           <button class="settings-nav-item" id="settings-tab-agents" type="button" role="tab" aria-selected="false" aria-controls="settings-pane-agents" tabindex="-1" data-settings-section="agents" data-i18n="settingsAgents">Agents</button>
+          <button class="settings-nav-item" id="settings-tab-skills" type="button" role="tab" aria-selected="false" aria-controls="settings-pane-skills" tabindex="-1" data-settings-section="skills" data-i18n="settingsSkills">Skills</button>
+          <button class="settings-nav-item" id="settings-tab-mcp" type="button" role="tab" aria-selected="false" aria-controls="settings-pane-mcp" tabindex="-1" data-settings-section="mcp" data-i18n="settingsMcp">MCP</button>
         </div>
       </aside>
       <section class="settings-content">
@@ -222,6 +242,10 @@
           <div class="settings-pane" id="settings-pane-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance" data-settings-pane="appearance" hidden>
             <div class="setting-label"><span data-i18n="avatar">Avatar</span><small data-i18n="avatarHint">Shown next to your messages.</small></div>
             <div id="avatar-options" class="avatar-options" role="radiogroup" data-i18n-aria="avatar" aria-label="Avatar"></div>
+            <div class="setting-block">
+              <label class="setting-row"><span data-i18n="startupAnimation">Startup animation</span><input type="checkbox" id="setting-boot-animation" checked></label>
+              <p class="setting-note" data-i18n="startupAnimationHint">Play the futuristic boot sequence every time the app starts.</p>
+            </div>
           </div>
           <div class="settings-pane" id="settings-pane-agents" role="tabpanel" aria-labelledby="settings-tab-agents" data-settings-pane="agents" hidden>
             <div class="setting-label"><span data-i18n="agent">Agent</span><small data-i18n="agentHint">Name and behaviour of the assistant.</small></div>
@@ -229,6 +253,43 @@
             <label class="setting-field"><span data-i18n="agentInstructions">Custom instructions</span><textarea id="setting-agent-instructions" rows="4" maxlength="8000" data-i18n-placeholder="agentInstructionsPlaceholder" placeholder="For example: always answer in Chinese, be concise, prefer Rust examples."></textarea></label>
             <div class="setting-block agent-routes"><div class="setting-label"><span data-i18n="agentRoutes">Routes</span><small data-i18n="agentRoutesHint">Add providers and choose the one this agent uses.</small></div><button class="outline-button route-add" id="agent-route-add" type="button" data-i18n="routeAdd">Add route</button><form id="agent-route-form" class="agent-route-form" autocomplete="off" hidden><div class="setting-label"><span id="agent-route-form-title">Add route</span></div><label class="setting-field"><span data-i18n="routeName">Name</span><input id="agent-route-name" type="text" maxlength="60" required data-i18n-placeholder="routeNamePlaceholder" placeholder="Vendor or router name"></label><label class="setting-field"><span data-i18n="routeUrl">Request URL</span><input id="agent-route-url" type="url" maxlength="500" required data-i18n-placeholder="routeUrlPlaceholder" placeholder="https://api.vendor.com"><small class="setting-hint" data-i18n="routeUrlHint">Base URL; /v1/messages is added automatically.</small></label><label class="setting-field"><span data-i18n="routeApiKey">API key</span><input id="agent-route-key" type="password" maxlength="1000" data-i18n-placeholder="routeApiKeyPlaceholder" placeholder="Paste the provider API key"><small class="setting-hint" data-i18n="routeKeyHint">Stored locally and sent only to this provider. Leave blank when editing to keep the saved key.</small></label><label class="setting-field"><span data-i18n="routeModel">Model name</span><input id="agent-route-model" type="text" maxlength="200" required data-i18n-placeholder="routeModelPlaceholder" placeholder="model-name"></label><label class="setting-field"><span data-i18n="routeAuth">Auth header</span><select id="agent-route-auth" autocomplete="off"><option value="bearer" data-i18n="routeAuthBearer">Authorization: Bearer</option><option value="api_key" data-i18n="routeAuthApiKey">x-api-key</option></select></label><p class="setting-note route-error" id="agent-route-error" hidden></p><div class="route-form-actions"><button class="outline-button" id="agent-route-cancel" type="button" data-i18n="cancel">Cancel</button><button class="primary" id="agent-route-save" type="submit" data-i18n="routeSave">Save route</button></div></form><div id="agent-route-list" class="agent-route-list" role="radiogroup" data-i18n-aria="agentRoutes" aria-label="Routes"></div></div>
             <p class="setting-note" data-i18n="agentNote">Applied to every project on this computer.</p>
+          </div>
+          <div class="settings-pane" id="settings-pane-skills" role="tabpanel" aria-labelledby="settings-tab-skills" data-settings-pane="skills" hidden>
+            <div class="setting-block">
+              <div class="skills-toolbar">
+                <button class="outline-button" id="skill-new" type="button" data-i18n="skillNew">New skill</button>
+                <button class="outline-button" id="skill-refresh" type="button" data-i18n="refreshList">Refresh</button>
+              </div>
+              <form id="skill-form" class="agent-route-form" autocomplete="off" hidden>
+                <div class="setting-label"><span data-i18n="skillNew">New skill</span></div>
+                <label class="setting-field"><span data-i18n="skillName">Name</span><input id="skill-name" type="text" maxlength="60" required placeholder="code-review"></label>
+                <label class="setting-field"><span data-i18n="skillDescription">Description</span><input id="skill-description" type="text" maxlength="200" required placeholder="What this skill does"></label>
+                <p class="setting-note route-error" id="skill-error" hidden></p>
+                <div class="route-form-actions"><button class="outline-button" id="skill-cancel" type="button" data-i18n="cancel">Cancel</button><button class="primary" type="submit" data-i18n="skillCreate">Create skill</button></div>
+              </form>
+              <div id="skills-list" class="agent-route-list"></div>
+              <p class="setting-note" data-i18n="skillsNote">A project skill overrides a global one with the same name. Type / in the composer to run a skill explicitly.</p>
+            </div>
+          </div>
+          <div class="settings-pane" id="settings-pane-mcp" role="tabpanel" aria-labelledby="settings-tab-mcp" data-settings-pane="mcp" hidden>
+            <div class="setting-block">
+              <button class="outline-button route-add" id="mcp-add" type="button" data-i18n="mcpAdd">Add server</button>
+              <form id="mcp-form" class="agent-route-form" autocomplete="off" hidden>
+                <input type="hidden" id="mcp-id">
+                <div class="setting-label"><span id="mcp-form-title" data-i18n="mcpAdd">Add server</span></div>
+                <label class="setting-field"><span data-i18n="mcpName">Name</span><input id="mcp-name" type="text" maxlength="60" required placeholder="files"></label>
+                <label class="setting-field"><span data-i18n="mcpTransport">Transport</span><select id="mcp-transport" autocomplete="off"><option value="stdio">stdio</option><option value="http">HTTP (not yet supported)</option></select></label>
+                <label class="setting-field" id="mcp-command-row"><span data-i18n="mcpCommand">Command</span><input id="mcp-command" type="text" maxlength="500" placeholder="npx"><small class="setting-hint" data-i18n="mcpCommandHint">Executable started as a child process in the current project folder.</small></label>
+                <label class="setting-field" id="mcp-args-row"><span data-i18n="mcpArgs">Arguments</span><input id="mcp-args" type="text" placeholder="-y @modelcontextprotocol/server-filesystem D:\work"><small class="setting-hint" data-i18n="mcpArgsHint">Space separated; quote arguments that contain spaces.</small></label>
+                <label class="setting-field" id="mcp-env-row"><span data-i18n="mcpEnv">Environment</span><textarea id="mcp-env" rows="2" placeholder="TOKEN=..., KEY=..."></textarea><small class="setting-hint" data-i18n="mcpEnvHint">KEY=value pairs separated by commas or new lines. Leave a value blank to keep the saved secret.</small></label>
+                <label class="setting-field" id="mcp-url-row" hidden><span data-i18n="mcpUrl">URL</span><input id="mcp-url" type="url" maxlength="500" placeholder="https://"></label>
+                <label class="setting-row"><span data-i18n="mcpEnabled">Enabled</span><input type="checkbox" id="mcp-enabled" checked></label>
+                <p class="setting-note route-error" id="mcp-error" hidden></p>
+                <div class="route-form-actions"><button class="outline-button" id="mcp-cancel" type="button" data-i18n="cancel">Cancel</button><button class="primary" type="submit" data-i18n="mcpSave">Save server</button></div>
+              </form>
+              <div id="mcp-list" class="agent-route-list"></div>
+              <p class="setting-note" data-i18n="mcpNote">Servers run as local processes under your account. Their tools still need approval in Manual mode.</p>
+            </div>
           </div>
         </div>
         <div class="rewind-actions"><button class="primary" id="done-settings" data-i18n="done">Done</button></div>
