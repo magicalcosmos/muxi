@@ -215,7 +215,7 @@ fn shell_command(kind: &str, cwd: &Path) -> (CommandBuilder, String) {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
         let mut command = CommandBuilder::new(&shell);
         command.arg("-l");
-        (command, "Terminal".into())
+        return (command, "Terminal".into());
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -223,7 +223,7 @@ fn shell_command(kind: &str, cwd: &Path) -> (CommandBuilder, String) {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
         let mut command = CommandBuilder::new(&shell);
         command.arg("-l");
-        (command, "Terminal".into())
+        return (command, "Terminal".into());
     }
     #[allow(unreachable_code)]
     {

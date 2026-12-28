@@ -85,8 +85,11 @@
       voiceError: 'Voice input failed. Try again.',
       voiceMicDenied: 'Microphone access is off. Turn on “Let desktop apps access your microphone” in Settings → Privacy & security → Microphone.',
       voiceSpeechConsent: 'Windows speech recognition is blocked. Turn on “Use your voice for online speech recognition” in Settings → Privacy & security → Speech, then try again.',
+      voiceMicDeniedMac: 'Microphone access is off. Turn on Muxi in System Settings → Privacy & Security → Microphone, then try again.',
+      voiceSpeechConsentMac: 'Speech recognition is blocked. Turn on Muxi in System Settings → Privacy & Security → Speech Recognition, then try again.',
       voiceNoMic: 'No microphone was found.',
       voiceLangUnsupported: 'Windows does not have speech recognition for this language. Add it under Settings → Time & language → Language & region.',
+      voiceLangUnsupportedMac: 'macOS does not provide speech recognition for this language. Add it under System Settings → General → Language & Region.',
       voiceNoSpeech: 'Didn’t catch that. Try again.',
       expandComposer: 'Expand input', collapseComposer: 'Collapse input',
       readAloud: 'Read the last reply aloud', readAloudStop: 'Stop reading',
@@ -327,8 +330,11 @@
       voiceError: '语音输入失败，请重试。',
       voiceMicDenied: '麦克风权限被关闭。请在“设置 → 隐私和安全性 → 麦克风”中允许桌面应用访问麦克风。',
       voiceSpeechConsent: 'Windows 语音识别被拒绝。请在“设置 → 隐私和安全性 → 语音”中开启“使用联机语音识别”后重试。',
+      voiceMicDeniedMac: '麦克风权限被关闭。请在“系统设置 → 隐私与安全性 → 麦克风”中允许 Muxi 后重试。',
+      voiceSpeechConsentMac: '语音识别被拒绝。请在“系统设置 → 隐私与安全性 → 语音识别”中允许 Muxi 后重试。',
       voiceNoMic: '未检测到可用的麦克风。',
       voiceLangUnsupported: 'Windows 未安装该语言的语音识别组件，请在“设置 → 时间和语言 → 语言和区域”中添加。',
+      voiceLangUnsupportedMac: 'macOS 没有该语言的语音识别支持，请在“系统设置 → 通用 → 语言与地区”中添加。',
       voiceNoSpeech: '没有听清，请重试。',
       expandComposer: '展开输入框', collapseComposer: '收起输入框',
       readAloud: '朗读最近回复', readAloudStop: '停止朗读',
@@ -5472,10 +5478,10 @@
     button.setAttribute('aria-label', button.title);
   }
   function voiceErrorMessage(code) {
-    if (code.startsWith('mic_denied')) return t('voiceMicDenied');
+    if (code.startsWith('mic_denied')) return t(IS_MAC ? 'voiceMicDeniedMac' : 'voiceMicDenied');
     if (code.startsWith('no_microphone')) return t('voiceNoMic');
-    if (code.startsWith('unsupported_language')) return t('voiceLangUnsupported');
-    if (code.startsWith('speech_consent')) return t('voiceSpeechConsent');
+    if (code.startsWith('unsupported_language')) return t(IS_MAC ? 'voiceLangUnsupportedMac' : 'voiceLangUnsupported');
+    if (code.startsWith('speech_consent')) return t(IS_MAC ? 'voiceSpeechConsentMac' : 'voiceSpeechConsent');
     if (code.startsWith('no_speech')) return t('voiceNoSpeech');
     return t('voiceError');
   }

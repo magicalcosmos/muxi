@@ -8,7 +8,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "icon": ["icons/icon.ico", "icons/icon.icns", "icons/icon.png"],
     "publisher": "Muxi",
     "copyright": "Copyright © 2026 Muxi",
     "category": "DeveloperTool",

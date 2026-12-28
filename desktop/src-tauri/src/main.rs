@@ -10,7 +10,25 @@ mod rewind;
 mod skills;
 mod terminal;
 mod tools;
+#[cfg(windows)]
 mod voice;
+#[cfg(target_os = "macos")]
+#[path = "voice_macos.rs"]
+mod voice;
+
+/// Dictation is backed by the Windows speech recogniser and the macOS Speech
+/// framework only; other platforms get a stub so the frontend keeps its
+/// button and reports the error.
+#[cfg(not(any(windows, target_os = "macos")))]
+mod voice {
+    #[tauri::command]
+    pub async fn voice_listen(_lang: String) -> Result<String, String> {
+        Err("unavailable".into())
+    }
+
+    #[tauri::command]
+    pub fn voice_cancel() {}
+}
 
 use calamine::{Data, Reader, open_workbook_auto};
 use muxi_provider::{

@@ -305,7 +305,8 @@ fn bash(root: &Path, input: &serde_json::Value) -> Result<ToolOutput, String> {
     let timeout = usize_field(input, "timeout_ms")
         .map(|value| value.clamp(1_000, 600_000))
         .unwrap_or(120_000);
-    let mut process = if cfg!(windows) {
+    #[cfg(windows)]
+    let mut process = {
         // Rust quotes arguments for the C runtime, but cmd.exe parses its own
         // way and would hand the child `\"import` instead of `"import"`.
         // Pass the line raw, wrapped in the one pair of quotes /S strips.
@@ -317,7 +318,9 @@ fn bash(root: &Path, input: &serde_json::Value) -> Result<ToolOutput, String> {
         // front of the app; the GUI process has no console of its own.
         process.creation_flags(0x0800_0000);
         process
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut process = {
         let mut process = Command::new("sh");
         process.arg("-c").arg(&command);
         process
