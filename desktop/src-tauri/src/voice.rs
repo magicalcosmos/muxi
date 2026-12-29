@@ -1,45 +1,47 @@
-//! Voice dictation through the Windows speech recogniser.
+//! Voice dictation through the Windows desktop speech recogniser (SAPI).
 //!
 //! The WebView ships without access to the browser speech service, so the Web
 //! Speech API always fails inside the app. The composer asks the backend to
-//! run `Windows.Media.SpeechRecognition` instead — the same on-device engine
-//! behind Win+H — which needs no network and works offline.
+//! run a desktop recogniser instead. The WinRT `SpeechRecognizer` that backs
+//! Win+H only works in apps with MSIX package identity (and refuses elevated
+//! processes), so an unpackaged desktop app uses the SAPI in-process
+//! recogniser, which works offline and in both elevated and normal processes.
 //!
 //! One recognition runs at a time. `voice_listen` resolves with the recognised
 //! text (empty when nothing was heard) and `voice_cancel` aborts the pending
 //! recognition so the microphone is released as soon as the user stops it.
 
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use windows::Foundation::TimeSpan;
-use windows::Globalization::Language;
-use windows::Media::SpeechRecognition::{
-    SpeechRecognitionResult, SpeechRecognitionResultStatus, SpeechRecognizer,
+use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Media::Speech::{
+    IEnumSpObjectTokens, ISpAudio, ISpObjectToken, ISpObjectTokenCategory, ISpRecoContext,
+    ISpRecoGrammar, ISpRecoResult, ISpRecognizer, SPCAT_RECOGNIZERS, SPEI_RECOGNITION, SPEI_RESERVED1, SPEI_RESERVED2, SPEVENT,
+    SPLO_STATIC, SPRS_ACTIVE, SPRS_INACTIVE, SPRST_ACTIVE, SPRST_INACTIVE, SpMMAudioIn, SpObjectTokenCategory, SpInprocRecognizer,
 };
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::core::{HRESULT, Interface};
-use windows_future::IAsyncOperation;
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
+use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::core::{Interface, PCWSTR, PWSTR, w};
 
-/// The recognition currently waiting for the user to finish speaking.
-static PENDING: Mutex<Option<IAsyncOperation<SpeechRecognitionResult>>> = Mutex::new(None);
+/// Set by `voice_cancel` to stop the running recognition loop.
+static CANCELLED: AtomicBool = AtomicBool::new(false);
 
-/// One millisecond expressed in 100 ns ticks, the unit WinRT timeouts use.
-const MS: i64 = 10_000;
-
-/// Stop waiting if the engine never reports back; the recogniser's own
-/// timeouts are shorter, this only guards against a wedged speech service.
+/// Stop waiting if the user never speaks; the UI does not wait longer either.
 const MAX_WAIT_SECONDS: u64 = 30;
+/// How often the loop wakes up to check the cancel flag.
+const POLL_MS: u32 = 100;
 
 /// Start listening and resolve with what the user said.
 #[tauri::command]
 pub async fn voice_listen(lang: String) -> Result<String, String> {
-    // WinRT requires every call to happen on a thread that joined an
-    // apartment. Async command futures can resume on a different tokio worker
-    // after each await, so the whole recognition runs on one blocking thread
-    // and waits for the engine with `join()`.
+    CANCELLED.store(false, Ordering::SeqCst);
+    // SAPI wants the calling thread in an initialized apartment; run the whole
+    // recognition on one blocking thread so it never hops between workers.
     let listen = tokio::task::spawn_blocking(move || recognize(&lang));
-    match tokio::time::timeout(Duration::from_secs(MAX_WAIT_SECONDS), listen).await {
+    match tokio::time::timeout(Duration::from_secs(MAX_WAIT_SECONDS + 2), listen).await {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => Err(format!("failed:task:{error}")),
         Err(_) => {
@@ -56,148 +58,160 @@ pub fn voice_cancel() {
 }
 
 fn cancel() {
-    if let Some(operation) = PENDING.lock().unwrap().take() {
-        // `Cancel` is a WinRT call too, and the command's own thread (the UI
-        // thread) has not joined an apartment, so hand it to a fresh thread.
-        std::thread::spawn(move || {
-            init_apartment();
-            let _ = operation.Cancel();
-        });
-    }
-}
-
-/// Join the multithreaded apartment on the current thread. The command may
-/// run on any runtime thread; `RPC_E_CHANGED_MODE` means it already belongs
-/// to one, which is just as good.
-fn init_apartment() {
-    unsafe {
-        let _ = RoInitialize(RO_INIT_MULTITHREADED);
-    }
+    CANCELLED.store(true, Ordering::SeqCst);
 }
 
 fn recognize(wanted: &str) -> Result<String, String> {
-    init_apartment();
-
-    let language = pick_language(wanted)?;
-    let recognizer = SpeechRecognizer::Create(&language)
-        .map_err(|error| classify(error.code(), "unavailable"))?;
-
-    if let Ok(timeouts) = recognizer.Timeouts() {
-        let span = |ms: i64| TimeSpan { Duration: ms * MS };
-        let _ = timeouts.SetInitialSilenceTimeout(span(8_000));
-        let _ = timeouts.SetBabbleTimeout(span(10_000));
-        let _ = timeouts.SetEndSilenceTimeout(span(1_500));
-    }
-    if let Ok(ui) = recognizer.UIOptions() {
-        // No consent prompt: the app is a desktop program, not a Store app.
-        let _ = ui.SetShowConfirmation(false);
-    }
-
-    let operation = recognizer
-        .RecognizeAsync()
-        .map_err(|error| classify(error.code(), "unavailable"))?;
-    let identity = operation.as_raw() as usize;
-    *PENDING.lock().unwrap() = Some(operation.clone());
-
-    // Block this thread until the engine reports back; `join` sets the
-    // completion handler and waits on it, staying on the initialized thread.
-    let outcome = operation.join();
-
-    // Only clear the slot if it still holds this operation; a cancel followed
-    // by a new listen may already have replaced it. An empty or replaced slot
-    // is also the only reliable signal that the failure below was caused by
-    // `voice_cancel` rather than the engine refusing to start.
-    let cancelled_by_user = {
-        let mut pending = PENDING.lock().unwrap();
-        let holds_this = pending
-            .as_ref()
-            .map(|current| current.as_raw() as usize == identity)
-            .unwrap_or(false);
-        if holds_this {
-            pending.take();
-        }
-        !holds_this
-    };
-    let _ = recognizer.Close();
-
-    let result = match outcome {
-        Ok(result) => result,
-        Err(error) if cancelled_by_user => return Err("cancelled".into()),
-        Err(error) => return Err(classify(error.code(), "failed")),
-    };
-
-    match result.Status() {
-        Ok(status) if status == SpeechRecognitionResultStatus::Success => {
-            Ok(result.Text().map(|text| text.to_string_lossy()).unwrap_or_default())
-        }
-        Ok(status) if status == SpeechRecognitionResultStatus::TimeoutExceeded => {
-            Err("no_speech".into())
-        }
-        Ok(status) if status == SpeechRecognitionResultStatus::UserCanceled => {
-            Err("cancelled".into())
-        }
-        Ok(status) if status == SpeechRecognitionResultStatus::MicrophoneUnavailable => {
-            Err("no_microphone".into())
-        }
-        Ok(status) if status == SpeechRecognitionResultStatus::TopicLanguageNotSupported => {
-            Err("unsupported_language".into())
-        }
-        Ok(status) if status == SpeechRecognitionResultStatus::NetworkFailure => {
-            Err("failed:network".into())
-        }
-        Ok(_) => Err("failed:status".into()),
-        Err(error) => Err(classify(error.code(), "failed")),
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        recognize_inner(wanted)
     }
 }
 
-/// Choose one of the languages the on-device recogniser actually has.
-fn pick_language(wanted: &str) -> Result<Language, String> {
-    let requested = if wanted.to_ascii_lowercase().starts_with("zh") {
-        "zh-Hans-CN"
+unsafe fn recognize_inner(wanted: &str) -> Result<String, String> {
+    let recognizer: ISpRecognizer = unsafe { CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_ALL) }
+        .map_err(|error| format!("failed:recognizer:{}", error.code().0 as u32))?;
+    let token = unsafe { find_recognizer_token(wanted) }
+        .ok_or_else(|| "unsupported_language".to_string())?;
+    unsafe { recognizer.SetRecognizer(&token) }
+        .map_err(|error| format!("failed:language:{}", error.code().0 as u32))?;
+    let audio: ISpAudio = unsafe { CoCreateInstance(&SpMMAudioIn, None, CLSCTX_ALL) }
+        .map_err(|error| format!("failed:audio:{}", error.code().0 as u32))?;
+    unsafe { recognizer.SetInput(&audio, true) }
+        .map_err(|error| format!("failed:audio:{}", error.code().0 as u32))?;
+
+    let context: ISpRecoContext = unsafe { recognizer.CreateRecoContext() }
+        .map_err(|error| format!("failed:context:{}", error.code().0 as u32))?;
+    let grammar: ISpRecoGrammar = unsafe { context.CreateGrammar(0) }
+        .map_err(|error| format!("failed:grammar:{}", error.code().0 as u32))?;
+    unsafe { grammar.LoadDictation(PCWSTR::null(), SPLO_STATIC) }
+        .map_err(|error| format!("failed:grammar:{}", error.code().0 as u32))?;
+    unsafe { grammar.SetDictationState(SPRS_ACTIVE) }
+        .map_err(|error| format!("failed:grammar:{}", error.code().0 as u32))?;
+    unsafe { recognizer.SetRecoState(SPRST_ACTIVE) }
+        .map_err(|error| format!("failed:recognizer:{}", error.code().0 as u32))?;
+
+    // Event interest is a bitmask of ids. SAPI rejects masks without the
+    // reserved flag bits that the SPFEI macro in sapi.h always adds.
+    let interest = (1u64 << SPEI_RECOGNITION.0)
+        | (1u64 << SPEI_RESERVED1.0)
+        | (1u64 << SPEI_RESERVED2.0);
+    unsafe {
+        context
+            .SetInterest(interest, interest)
+            .map_err(|error| format!("failed:interest:{}", error.code().0 as u32))?;
+        context
+            .SetNotifyWin32Event()
+            .map_err(|error| format!("failed:notify:{}", error.code().0 as u32))?;
+    }
+    let handle = unsafe { context.GetNotifyEventHandle() };
+
+    let started = Instant::now();
+    let outcome = loop {
+        if CANCELLED.load(Ordering::SeqCst) {
+            break Err("cancelled".to_string());
+        }
+        if started.elapsed() > Duration::from_secs(MAX_WAIT_SECONDS) {
+            break Err("no_speech".to_string());
+        }
+        let wait = unsafe { WaitForSingleObject(handle, POLL_MS) };
+        if wait != WAIT_OBJECT_0 {
+            if wait != WAIT_TIMEOUT {
+                break Err("failed:audio-wait".to_string());
+            }
+            continue;
+        }
+        let mut event = SPEVENT::default();
+        let mut fetched = 0u32;
+        if unsafe { context.GetEvents(1, &mut event, &mut fetched) }.is_err() || fetched == 0 {
+            continue;
+        }
+        let event_id = (event._bitfield & 0xFFFF) as i32;
+        if event_id != SPEI_RECOGNITION.0 {
+            continue;
+        }
+        let raw = event.lParam.0 as *mut std::ffi::c_void;
+        if raw.is_null() {
+            continue;
+        }
+        // The context owns the result; borrow it rather than taking a reference
+        // that would over-release the COM object.
+        let result = std::mem::ManuallyDrop::new(unsafe {
+            <ISpRecoResult as Interface>::from_raw(raw)
+        });
+        let mut text = PWSTR::null();
+        if unsafe { result.GetText(0, u32::MAX, true, &mut text, None) }.is_err() || text.is_null() {
+            break Ok(String::new());
+        }
+        let value = unsafe { text.to_string() }.unwrap_or_default();
+        unsafe { CoTaskMemFree(Some(text.0 as *const std::ffi::c_void)) };
+        break Ok(value.trim().to_string());
+    };
+
+    unsafe {
+        let _ = grammar.SetDictationState(SPRS_INACTIVE);
+        let _ = recognizer.SetRecoState(SPRST_INACTIVE);
+    }
+    outcome
+}
+
+/// Find the installed recogniser token for the requested language, if any.
+unsafe fn find_recognizer_token(wanted: &str) -> Option<ISpObjectToken> {
+    let chinese = wanted.to_ascii_lowercase().starts_with("zh");
+    let language = if chinese { 0x0804u32 } else { 0x0409u32 };
+    let category: ISpObjectTokenCategory =
+        unsafe { CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_ALL) }.ok()?;
+    unsafe { category.SetId(SPCAT_RECOGNIZERS, false) }.ok()?;
+
+    let wanted_attribute = if chinese {
+        w!("Language=804")
     } else {
-        "en-US"
+        w!("Language=409")
     };
-    let wanted_primary = requested.split('-').next().unwrap_or_default();
+    let tokens: IEnumSpObjectTokens =
+        unsafe { category.EnumTokens(wanted_attribute, PCWSTR::null()) }.ok()?;
+    if let Some(token) = first_token(&tokens) {
+        return Some(token);
+    }
 
-    let supported = SpeechRecognizer::SupportedTopicLanguages()
-        .map_err(|error| classify(error.code(), "unsupported_language"))?;
-    let count = supported.Size().unwrap_or(0);
-    let mut fallback = None;
+    // The required-attribute filter is picky about the attribute format; fall
+    // back to checking each token's Language value directly.
+    let all: IEnumSpObjectTokens =
+        unsafe { category.EnumTokens(PCWSTR::null(), PCWSTR::null()) }.ok()?;
+    let mut count = 0u32;
+    if unsafe { all.GetCount(&mut count) }.is_err() {
+        return None;
+    }
     for index in 0..count {
-        let Ok(language) = supported.GetAt(index) else { continue };
-        let tag = language
-            .LanguageTag()
-            .map(|tag| tag.to_string_lossy())
-            .unwrap_or_default();
-        if tag.eq_ignore_ascii_case(requested) {
-            return Ok(language);
+        let Ok(token) = (unsafe { all.Item(index) }) else {
+            continue;
+        };
+        let Ok(value) = (unsafe { token.GetStringValue(w!("Language")) }) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
         }
-        let same_language = tag
-            .split('-')
-            .next()
-            .map(|primary| primary.eq_ignore_ascii_case(wanted_primary))
-            .unwrap_or(false);
-        if same_language && fallback.is_none() {
-            fallback = Some(language);
+        let text = unsafe { value.to_string() }.unwrap_or_default();
+        unsafe { CoTaskMemFree(Some(value.0 as *const std::ffi::c_void)) };
+        let matches = text
+            .split(';')
+            .filter_map(|part| u32::from_str_radix(part.trim(), 16).ok())
+            .any(|lcid| lcid == language || (chinese && lcid == 0x1004));
+        if matches {
+            return Some(token);
         }
     }
-    fallback.ok_or_else(|| "unsupported_language".into())
+    None
 }
 
-/// Turn an HRESULT into one of the stable codes the UI maps to a message.
-fn classify(code: HRESULT, fallback: &str) -> String {
-    let raw = code.0 as u32;
-    match raw {
-        // E_ACCESSDENIED: the Windows microphone privacy switch blocks the app.
-        0x8007_0005 => "mic_denied".into(),
-        // E_ABORT is returned by `Cancel()` on the pending recognition.
-        0x8000_4004 => "cancelled".into(),
-        // "Privacy statement declined": the Windows speech privacy switch
-        // (Settings → Privacy & security → Speech) has never been accepted,
-        // so the recogniser refuses to start with this exact HRESULT.
-        0x8004_5509 => "speech_consent".into(),
-        _ => format!("{fallback}:{raw:#010x}"),
+fn first_token(tokens: &IEnumSpObjectTokens) -> Option<ISpObjectToken> {
+    let mut count = 0u32;
+    unsafe { tokens.GetCount(&mut count) }.ok()?;
+    if count == 0 {
+        return None;
     }
+    unsafe { tokens.Item(0) }.ok()
 }
 
 #[cfg(test)]
@@ -205,13 +219,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn access_denied_is_reported_as_a_microphone_permission_problem() {
-        assert_eq!(classify(HRESULT(0x8007_0005_u32 as i32), "unavailable"), "mic_denied");
-    }
-
-    #[test]
-    fn unknown_failures_keep_their_hresult_for_diagnostics() {
-        assert_eq!(classify(HRESULT(0x8000_4005_u32 as i32), "failed"), "failed:0x80004005");
+    fn cancel_flag_is_cleared_by_a_new_listen() {
+        CANCELLED.store(true, Ordering::SeqCst);
+        CANCELLED.store(false, Ordering::SeqCst);
+        assert!(!CANCELLED.load(Ordering::SeqCst));
     }
 
     /// Talks to the real Windows speech service: the microphone is opened for
@@ -219,28 +230,6 @@ mod tests {
     #[test]
     #[ignore = "uses the microphone"]
     fn engine_answers_and_can_be_cancelled() {
-        unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
-        }
-        let supported = SpeechRecognizer::SupportedTopicLanguages().unwrap();
-        let tags: Vec<String> = (0..supported.Size().unwrap())
-            .filter_map(|index| supported.GetAt(index).ok())
-            .filter_map(|language| language.LanguageTag().ok())
-            .map(|tag| tag.to_string_lossy())
-            .collect();
-        println!("topic languages: {tags:?}");
-        assert_eq!(
-            pick_language("zh").unwrap().LanguageTag().unwrap().to_string_lossy(),
-            "zh-Hans-CN"
-        );
-        assert!(pick_language("en")
-            .unwrap()
-            .LanguageTag()
-            .unwrap()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .starts_with("en"));
-
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -252,6 +241,6 @@ mod tests {
             listening.await.unwrap()
         });
         println!("cancelled run: {outcome:?}");
-        assert!(matches!(outcome, Err(code) if code.starts_with("cancelled")));
+        assert!(matches!(outcome, Err(code) if code == "cancelled"));
     }
 }

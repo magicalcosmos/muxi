@@ -91,6 +91,8 @@
       voiceLangUnsupported: 'Windows does not have speech recognition for this language. Add it under Settings → Time & language → Language & region.',
       voiceLangUnsupportedMac: 'macOS does not provide speech recognition for this language. Add it under System Settings → General → Language & Region.',
       voiceNoSpeech: 'Didn’t catch that. Try again.',
+      voiceLanguage: 'Voice input language', voiceLanguageAuto: 'System default',
+      voiceLanguageNote: 'The language you speak when using the microphone button.',
       expandComposer: 'Expand input', collapseComposer: 'Collapse input',
       readAloud: 'Read the last reply aloud', readAloudStop: 'Stop reading',
       readAloudUnavailable: 'Read aloud is not available in this environment.',
@@ -336,6 +338,8 @@
       voiceLangUnsupported: 'Windows 未安装该语言的语音识别组件，请在“设置 → 时间和语言 → 语言和区域”中添加。',
       voiceLangUnsupportedMac: 'macOS 没有该语言的语音识别支持，请在“系统设置 → 通用 → 语言与地区”中添加。',
       voiceNoSpeech: '没有听清，请重试。',
+      voiceLanguage: '语音输入语言', voiceLanguageAuto: '跟随系统',
+      voiceLanguageNote: '点击麦克风按钮时识别的语言。',
       expandComposer: '展开输入框', collapseComposer: '收起输入框',
       readAloud: '朗读最近回复', readAloudStop: '停止朗读',
       readAloudUnavailable: '当前环境不支持朗读。',
@@ -520,6 +524,25 @@
     language = next === 'zh' ? 'zh' : 'en';
     try { localStorage.setItem(LANGUAGE_KEY, language); } catch {}
     applyLanguage();
+  }
+  // Speech recognition language, independent from the interface language.
+  // Auto follows the system locale so Chinese speech works out of the box on
+  // Chinese Windows even when the UI is in English.
+  const VOICE_LANGUAGE_KEY = 'muxi.voiceLanguage';
+  function savedVoiceLanguage() {
+    try { const value = localStorage.getItem(VOICE_LANGUAGE_KEY); if (value === 'auto' || value === 'en' || value === 'zh') return value; } catch {}
+    return 'auto';
+  }
+  function setVoiceLanguage(next) {
+    const value = next === 'en' || next === 'zh' ? next : 'auto';
+    try { localStorage.setItem(VOICE_LANGUAGE_KEY, value); } catch {}
+    $('setting-voice-language').value = value;
+  }
+  function voiceLanguage() {
+    const choice = savedVoiceLanguage();
+    if (choice === 'en' || choice === 'zh') return choice;
+    const system = String(navigator.language || document.documentElement.lang || 'en').toLowerCase();
+    return system.startsWith('zh') ? 'zh' : 'en';
   }
   // --- Avatar ---------------------------------------------------------------
   const AVATAR_KEY = 'muxi.avatar';
@@ -1851,6 +1874,7 @@
     }
     showSettingsSection(settingsSection);
     $('setting-language').value = language;
+    $('setting-voice-language').value = savedVoiceLanguage();
     $('provider').textContent = state.connectError ? t('connectFailed') : currentProviderText();
     $('model').textContent = state.connectError ? t('checkConfig') : currentModelText() || t('preparingWorkspace');
     if (state.path === null) {
@@ -2265,6 +2289,7 @@
   });
   $('settings-button').addEventListener('click', () => {
     $('setting-language').value = language;
+    $('setting-voice-language').value = savedVoiceLanguage();
     $('setting-boot-animation').checked = savedBootAnimation();
     renderAvatarPicker();
     renderModelSelect();
@@ -2278,6 +2303,7 @@
   $('close-settings').addEventListener('click', () => $('settings-dialog').close());
   $('done-settings').addEventListener('click', () => $('settings-dialog').close());
   $('setting-language').addEventListener('change', event => setLanguage(event.target.value));
+  $('setting-voice-language').addEventListener('change', event => setVoiceLanguage(event.target.value));
   $('setting-boot-animation').addEventListener('change', event => setBootAnimation(event.target.checked));
   $('setting-terminal').addEventListener('change', event => applyTerminalKind(event.target.value));
   $('setting-agent-name').addEventListener('input', event => setAgentName(event.target.value));
@@ -5510,7 +5536,7 @@
     setDictationState(true);
     input.focus();
     try {
-      const text = String((await invoke('voice_listen', { lang: language })) ?? '').trim();
+      const text = String((await invoke('voice_listen', { lang: voiceLanguage() })) ?? '').trim();
       if (session !== dictationSession) return;
       if (!text) { notify(t('voiceNoSpeech')); return; }
       const separator = prefix && !/\s$/.test(prefix) ? ' ' : '';
