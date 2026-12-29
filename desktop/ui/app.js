@@ -5483,7 +5483,7 @@
     if (code.startsWith('unsupported_language')) return t(IS_MAC ? 'voiceLangUnsupportedMac' : 'voiceLangUnsupported');
     if (code.startsWith('speech_consent')) return t(IS_MAC ? 'voiceSpeechConsentMac' : 'voiceSpeechConsent');
     if (code.startsWith('no_speech')) return t('voiceNoSpeech');
-    return t('voiceError');
+    return code.startsWith('failed') ? `${t('voiceError')} (${code})` : t('voiceError');
   }
   function finishDictation(session) {
     if (session !== dictationSession) return;

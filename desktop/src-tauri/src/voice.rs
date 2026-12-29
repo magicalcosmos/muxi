@@ -10,6 +10,7 @@
 //! recognition so the microphone is released as soon as the user stops it.
 
 use std::sync::Mutex;
+use std::time::Duration;
 
 use windows::Foundation::TimeSpan;
 use windows::Globalization::Language;
@@ -33,9 +34,14 @@ const MAX_WAIT_SECONDS: u64 = 30;
 /// Start listening and resolve with what the user said.
 #[tauri::command]
 pub async fn voice_listen(lang: String) -> Result<String, String> {
-    let listen = recognize(&lang);
-    match tokio::time::timeout(std::time::Duration::from_secs(MAX_WAIT_SECONDS), listen).await {
-        Ok(result) => result,
+    // WinRT requires every call to happen on a thread that joined an
+    // apartment. Async command futures can resume on a different tokio worker
+    // after each await, so the whole recognition runs on one blocking thread
+    // and waits for the engine with `join()`.
+    let listen = tokio::task::spawn_blocking(move || recognize(&lang));
+    match tokio::time::timeout(Duration::from_secs(MAX_WAIT_SECONDS), listen).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => Err(format!("failed:task:{error}")),
         Err(_) => {
             cancel();
             Err("no_speech".into())
@@ -51,17 +57,26 @@ pub fn voice_cancel() {
 
 fn cancel() {
     if let Some(operation) = PENDING.lock().unwrap().take() {
-        let _ = operation.Cancel();
+        // `Cancel` is a WinRT call too, and the command's own thread (the UI
+        // thread) has not joined an apartment, so hand it to a fresh thread.
+        std::thread::spawn(move || {
+            init_apartment();
+            let _ = operation.Cancel();
+        });
     }
 }
 
-async fn recognize(wanted: &str) -> Result<String, String> {
-    // The command may run on any runtime thread; WinRT activation needs the
-    // thread to belong to an apartment. `RPC_E_CHANGED_MODE` means it already
-    // is one, which is just as good.
+/// Join the multithreaded apartment on the current thread. The command may
+/// run on any runtime thread; `RPC_E_CHANGED_MODE` means it already belongs
+/// to one, which is just as good.
+fn init_apartment() {
     unsafe {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
     }
+}
+
+fn recognize(wanted: &str) -> Result<String, String> {
+    init_apartment();
 
     let language = pick_language(wanted)?;
     let recognizer = SpeechRecognizer::Create(&language)
@@ -84,7 +99,9 @@ async fn recognize(wanted: &str) -> Result<String, String> {
     let identity = operation.as_raw() as usize;
     *PENDING.lock().unwrap() = Some(operation.clone());
 
-    let outcome = operation.await;
+    // Block this thread until the engine reports back; `join` sets the
+    // completion handler and waits on it, staying on the initialized thread.
+    let outcome = operation.join();
 
     // Only clear the slot if it still holds this operation; a cancel followed
     // by a new listen may already have replaced it. An empty or replaced slot
